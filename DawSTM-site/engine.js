@@ -1,0 +1,544 @@
+/* DawSTM engine — everything the Python server did, running on the phone.
+ *
+ * Data (built by build_static.py):
+ *   data/static.json    stops, lines, shapes, calendar
+ *   data/timetable.bin  all current trips (pattern + timing profile encoding)
+ *   data/model.json     delay model weights
+ * Live data: STM GTFS-realtime vehiclePositions, fetched straight from api.stm.info.
+ */
+const Engine = (() => {
+  const TZ = "America/Montreal";
+  const FEED = "https://api.stm.info/pub/od/gtfs-rt/ic/v2/vehiclePositions";
+  const POLL_MS = 20000;
+  let S, A, M;            // static json, typed arrays, model
+  let stops, stopById, childrenOf, stopPats, stopRoutes, routeById, routeIdx, tripById, metroPats;
+
+  /* ------------------------------------------------------------ time */
+  const fmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit",
+    minute: "2-digit", second: "2-digit", hourCycle: "h23", weekday: "short" });
+  const DOW = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  function parts(sec) {
+    const o = {};
+    for (const p of fmt.formatToParts(new Date(sec * 1000))) o[p.type] = p.value;
+    return { y: +o.year, m: +o.month, d: +o.day, h: +o.hour % 24, mi: +o.minute, s: +o.second,
+      dow: DOW.indexOf(o.weekday) };
+  }
+  function midnight(y, m, d) {
+    const g = Date.UTC(y, m - 1, d) / 1000;
+    const p = parts(g + 43200);
+    const off = Date.UTC(p.y, p.m - 1, p.d, p.h, p.mi, p.s) / 1000 - (g + 43200);
+    return g - off;
+  }
+  function addDays(y, m, d, n) {
+    const t = new Date(Date.UTC(y, m - 1, d + n));
+    return [t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate()];
+  }
+  const ymd = (y, m, d) => `${y}${String(m).padStart(2, "0")}${String(d).padStart(2, "0")}`;
+  const now = () => Date.now() / 1000;
+
+  const svcCache = new Map();
+  function services(y, m, d) {
+    const key = ymd(y, m, d);
+    if (svcCache.has(key)) return svcCache.get(key);
+    const dow = (new Date(Date.UTC(y, m - 1, d)).getUTCDay() + 6) % 7;
+    const f = new Uint8Array(S.calendar.services.length);
+    S.calendar.services.forEach(([s, e, bits], i) => { if (s <= key && key <= e && bits[dow] === "1") f[i] = 1; });
+    for (const [i, t] of S.calendar.exceptions[key] || []) f[i] = t === 1 ? 1 : 0;
+    svcCache.set(key, f);
+    return f;
+  }
+
+  /* ------------------------------------------------------------ loading */
+  const TYPES = { uint8: Uint8Array, uint16: Uint16Array, uint32: Uint32Array, int32: Int32Array };
+  async function load() {
+    const [s, buf, m] = await Promise.all([
+      fetch("data/static.json").then((r) => r.json()),
+      fetch("data/timetable.bin").then((r) => r.arrayBuffer()),
+      fetch("data/model.json").then((r) => r.json()),
+    ]);
+    S = s;
+    const dv = new DataView(buf);
+    if (new TextDecoder().decode(new Uint8Array(buf, 0, 4)) !== "DSTM") throw new Error("bad timetable");
+    const hl = dv.getUint32(4, true);
+    const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8, hl)));
+    A = {};
+    for (const [name, [type, off, len]] of Object.entries(header))
+      A[name] = new TYPES[type](buf, 8 + hl + off, len);
+
+    stops = S.stops.map(([id, code, name, lat, lon, parent, type, wc], i) =>
+      ({ i, id, code, name, lat, lon, parent, type, wc, norm: norm(name + " " + code) }));
+    stopById = new Map(stops.map((s) => [s.id, s]));
+    childrenOf = new Map();
+    for (const s of stops) if (s.parent && s.type === 0) {
+      if (!childrenOf.has(s.parent)) childrenOf.set(s.parent, []);
+      childrenOf.get(s.parent).push(s);
+    }
+    routeById = new Map(S.routes.map((r) => [r.id, r]));
+    routeIdx = S.routes;
+
+    const nPat = A.patOff.length - 1;
+    stopPats = Array.from({ length: stops.length }, () => []);
+    stopRoutes = Array.from({ length: stops.length }, () => new Set());
+    metroPats = [];
+    for (let p = 0; p < nPat; p++) {
+      const t0 = A.patTripOff[p], t1 = A.patTripOff[p + 1];
+      const rs = new Set();
+      for (let t = t0; t < t1; t++) rs.add(A.tripRoute[t]);
+      for (let k = A.patOff[p]; k < A.patOff[p + 1]; k++) {
+        const si = A.patStops[k];
+        stopPats[si].push([p, k - A.patOff[p]]);
+        for (const r of rs) stopRoutes[si].add(r);
+      }
+      if (t1 > t0 && routeIdx[A.tripRoute[t0]].type === 1) metroPats.push(p);
+    }
+    tripById = new Map();
+    for (let t = 0; t < A.tripId.length; t++) tripById.set(A.tripId[t], t);
+
+    M = m;
+    M.w = {};
+    for (const [k, v] of Object.entries(m.weights)) {
+      const bin = atob(v.b64);
+      const u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      M.w[k] = new Float32Array(u8.buffer);
+    }
+    M.emb = M.w["emb.weight"].length / (Object.keys(m.route_index).length + 1);
+    startPolling();
+  }
+
+  function norm(s) { return String(s).toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, ""); }
+
+  /* ------------------------------------------------------------ model */
+  function features(cur, h, ahead, prog, speed, hour, dow) {
+    const c = (x, a, b) => Math.min(b, Math.max(a, x));
+    const hh = c(h, 0, 120), ah = 2 * Math.PI * hour / 24, ad = 2 * Math.PI * dow / 7;
+    return [c(cur, -20, 40), hh, Math.log1p(hh), c(ahead, 0, 80), c(prog, 0, 1), c(speed, 0, 30),
+      Math.sin(ah), Math.cos(ah), Math.sin(ad), Math.cos(ad), dow >= 5 ? 1 : 0];
+  }
+  function dense(x, W, b, relu) {
+    const n = b.length, k = x.length, y = new Float32Array(n);
+    for (let o = 0; o < n; o++) {
+      let s = b[o];
+      const off = o * k;
+      for (let i = 0; i < k; i++) s += W[off + i] * x[i];
+      y[o] = relu && s < 0 ? 0 : s;
+    }
+    return y;
+  }
+  const softplus = (z) => (z > 20 ? z : Math.log1p(Math.exp(z)));
+  function predict(f, routeId, cur) {       // -> [low, mid, high] delay in minutes
+    const w = M.w, r = M.route_index[routeId] || 0, E = M.emb;
+    const x = new Float32Array(f.length + E);
+    for (let i = 0; i < f.length; i++) x[i] = (f[i] - M.mean[i]) / M.std[i];
+    x.set(w["emb.weight"].subarray(r * E, r * E + E), f.length);
+    let h = dense(x, w["net.0.weight"], w["net.0.bias"], true);
+    h = dense(h, w["net.2.weight"], w["net.2.bias"], true);
+    h = dense(h, w["net.4.weight"], w["net.4.bias"], true);
+    const o = dense(h, w["net.6.weight"], w["net.6.bias"], false);
+    return [cur + o[1] - softplus(o[0]), cur + o[1], cur + o[1] + softplus(o[2])];
+  }
+
+  /* ------------------------------------------------------------ trips & geometry */
+  const tripCache = new Map();
+  function tripStops(t) {
+    if (tripCache.has(t)) return tripCache.get(t);
+    const pr = A.tripProf[t], p = A.profPat[pr];
+    const s0 = A.patOff[p], n = A.patOff[p + 1] - s0, p0 = A.profOff[pr];
+    const ts = { stops: [], dep: new Float64Array(n), lat: new Float64Array(n), lon: new Float64Array(n) };
+    for (let k = 0; k < n; k++) {
+      const s = stops[A.patStops[s0 + k]];
+      ts.stops.push(s);
+      ts.dep[k] = A.tripStart[t] + A.profTimes[p0 + k];
+      ts.lat[k] = s.lat; ts.lon[k] = s.lon;
+    }
+    if (tripCache.size > 4000) tripCache.clear();
+    tripCache.set(t, ts);
+    return ts;
+  }
+  function project(lat, lon, slat, slon, lo = 0, hi = slat.length - 2) {
+    lo = Math.max(0, lo); hi = Math.min(slat.length - 2, hi);
+    if (hi < lo) { lo = 0; hi = slat.length - 2; }
+    const k = Math.cos(slat[0] * Math.PI / 180) * 111320, ky = 110540;
+    const px = lon * k, py = lat * ky;
+    let best = Infinity, bp = 0;
+    for (let j = lo; j <= hi; j++) {
+      const ax = slon[j] * k, ay = slat[j] * ky, dx = slon[j + 1] * k - ax, dy = slat[j + 1] * ky - ay;
+      const l2 = Math.max(dx * dx + dy * dy, 1e-6);
+      const t = Math.min(1, Math.max(0, ((px - ax) * dx + (py - ay) * dy) / l2));
+      const ex = px - ax - t * dx, ey = py - ay - t * dy, d2 = ex * ex + ey * ey;
+      if (d2 < best) { best = d2; bp = j + t; }
+    }
+    return [bp, Math.sqrt(best)];
+  }
+  function schedAt(prog, times) {
+    const i = Math.min(Math.max(Math.floor(prog), 0), times.length - 2);
+    return times[i] + (prog - i) * (times[i + 1] - times[i]);
+  }
+  function haversine(a, b, c, d) {
+    const r = Math.PI / 180, x = Math.sin((c - a) * r / 2) ** 2 +
+      Math.cos(a * r) * Math.cos(c * r) * Math.sin((d - b) * r / 2) ** 2;
+    return 12742000 * Math.asin(Math.sqrt(x));
+  }
+
+  /* ------------------------------------------------------------ realtime */
+  const OCC = ["empty", "many_seats", "few_seats", "standing", "crushed", "full", "not_accepting"];
+  const RT = { vehicles: new Map(), updated: 0, error: null };
+  let pollTimer = null;
+
+  function apiKey() { return localStorage.getItem("stmKey") || window.DAWSTM_KEY || ""; }
+  function setKey(k) { localStorage.setItem("stmKey", k.trim()); RT.error = null; poll(); }
+
+  function startPolling() {
+    const tick = () => {
+      clearTimeout(pollTimer);
+      if (document.visibilityState === "visible") poll();
+      pollTimer = setTimeout(tick, POLL_MS);
+    };
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") tick(); });
+    tick();
+  }
+  async function poll() {
+    const key = apiKey();
+    if (!key) { RT.error = "no-key"; return; }
+    try {
+      const r = await fetch(FEED, { headers: { apiKey: key }, cache: "no-store" });
+      if (r.status === 401 || r.status === 403) throw new Error("STM rejected the API key");
+      if (!r.ok) throw new Error(`STM feed HTTP ${r.status}`);
+      const veh = decodeVehicles(new Uint8Array(await r.arrayBuffer()));
+      for (const v of veh) estimate(v);
+      RT.vehicles = new Map(veh.map((v) => [v.trip_id, v]));
+      RT.updated = now();
+      RT.error = null;
+    } catch (e) {
+      RT.error = e.message || String(e);
+    }
+  }
+
+  // minimal protobuf reader for GTFS-realtime VehiclePosition
+  function decodeVehicles(buf) {
+    const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    const td = new TextDecoder();
+    const varint = (p) => { let r = 0, m = 1, b; do { b = buf[p++]; r += (b & 127) * m; m *= 128; } while (b & 128); return [r, p]; };
+    function each(p, end, cb) {
+      while (p < end) {
+        let tag; [tag, p] = varint(p);
+        const f = Math.floor(tag / 8), wt = tag & 7;
+        if (wt === 0) { let v; [v, p] = varint(p); cb(f, v); }
+        else if (wt === 1) { cb(f, p, p + 8); p += 8; }
+        else if (wt === 2) { let n; [n, p] = varint(p); cb(f, p, p + n); p += n; }
+        else if (wt === 5) { cb(f, p, p + 4); p += 4; }
+        else throw new Error("protobuf wire type " + wt);
+      }
+    }
+    const str = (a, b) => td.decode(buf.subarray(a, b));
+    const out = [];
+    each(0, buf.length, (f, a, b) => {
+      if (f !== 2) return;                                     // FeedMessage.entity
+      let v = null, eid = "";
+      each(a, b, (f2, a2, b2) => {
+        if (f2 === 1) eid = str(a2, b2);
+        if (f2 !== 4) return;                                  // FeedEntity.vehicle
+        v = { id: "", trip_id: "", route_id: "", direction_id: 0, start_date: "", lat: 0, lon: 0,
+          bearing: null, speed: 0, ts: 0, stop_seq: null, status: null, occupancy: null };
+        each(a2, b2, (f3, a3, b3) => {
+          if (f3 === 1) each(a3, b3, (f4, a4, b4) => {         // TripDescriptor
+            if (f4 === 1) v.trip_id = str(a4, b4);
+            else if (f4 === 3) v.start_date = str(a4, b4);
+            else if (f4 === 5) v.route_id = str(a4, b4);
+            else if (f4 === 6) v.direction_id = a4;
+          });
+          else if (f3 === 2) each(a3, b3, (f4, a4) => {        // Position
+            if (f4 === 1) v.lat = dv.getFloat32(a4, true);
+            else if (f4 === 2) v.lon = dv.getFloat32(a4, true);
+            else if (f4 === 3) v.bearing = dv.getFloat32(a4, true);
+            else if (f4 === 5) v.speed = dv.getFloat32(a4, true);
+          });
+          else if (f3 === 3) v.stop_seq = a3;
+          else if (f3 === 4) v.status = a3;
+          else if (f3 === 5) v.ts = a3;
+          else if (f3 === 8) each(a3, b3, (f4, a4, b4) => { if (f4 === 1) v.id = str(a4, b4); });
+          else if (f3 === 9) v.occupancy = OCC[a3] || null;
+        });
+      });
+      if (v && v.trip_id) { v.id = v.id || eid; out.push(v); }
+    });
+    return out;
+  }
+
+  function estimate(v) {
+    v.delay = null;
+    v.t = tripById.get(Number(v.trip_id));
+    if (v.t === undefined) return;
+    const ts = tripStops(v.t);
+    if (ts.dep.length < 2) return;
+    let lo, hi;
+    if (v.stop_seq != null) { const k = v.stop_seq - 1; lo = k - 3; hi = k; }
+    let [prog, dist] = project(v.lat, v.lon, ts.lat, ts.lon, lo, hi);
+    if (dist > 400) [prog, dist] = project(v.lat, v.lon, ts.lat, ts.lon);
+    const sp = schedAt(prog, ts.dep);
+    let mid;
+    if (/^\d{8}$/.test(v.start_date))
+      mid = midnight(+v.start_date.slice(0, 4), +v.start_date.slice(4, 6), +v.start_date.slice(6));
+    else { const p = parts(v.ts); mid = midnight(p.y, p.m, p.d); }
+    Object.assign(v, { progress: prog, sched_point: sp, mid, n_stops: ts.dep.length });
+    if (prog < 0.05 && v.ts < mid + ts.dep[0]) v.delay = 0;
+    else v.delay = (v.ts - (mid + sp)) / 60;
+  }
+
+  /* ------------------------------------------------------------ schedule queries */
+  function lowerBound(arr, lo, hi, x) {
+    while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m] < x) lo = m + 1; else hi = m; }
+    return lo;
+  }
+  function departures(stopIdx, horizon = 5400, back = 60) {
+    const n = now(), p = parts(n), secs = p.h * 3600 + p.mi * 60 + p.s;
+    const out = [];
+    for (const off of [0, -1]) {
+      const [y, m, d] = addDays(p.y, p.m, p.d, off);
+      const svc = services(y, m, d), mid = midnight(y, m, d), base = secs - off * 86400;
+      for (const si of stopIdx) for (const [pat, pos] of stopPats[si]) {
+        const plen = A.patOff[pat + 1] - A.patOff[pat];
+        if (pos === plen - 1) continue;                        // terminus: arrivals only
+        const t1 = A.patTripOff[pat + 1];
+        for (let t = lowerBound(A.tripStart, A.patTripOff[pat], t1, base - back - 7300);
+          t < t1 && A.tripStart[t] <= base + horizon; t++) {
+          if (!svc[A.tripSvc[t]]) continue;
+          const dep = A.tripStart[t] + A.profTimes[A.profOff[A.tripProf[t]] + pos];
+          if (dep < base - back || dep > base + horizon) continue;
+          out.push({ t, si, pos, dep, mid, sched: mid + dep });
+        }
+      }
+    }
+    return out.sort((a, b) => a.sched - b.sched);
+  }
+
+  function enrich(deps, includePassed = false) {
+    const n = now();
+    for (const d of deps) {
+      const r = routeIdx[A.tripRoute[d.t]];
+      Object.assign(d, { eta: d.sched, eta_low: null, eta_high: null, source: "schedule",
+        delay_min: null, vehicle: null });
+      const typ = (S.route_hour[r.id] || {})[String(Math.floor(d.dep / 3600) % 24)];
+      d.typical_delay = typ ? typ[0] : null;
+      const v = RT.vehicles.get(String(A.tripId[d.t]));
+      if (!v || v.delay == null || Math.abs(v.delay) >= 60) continue;
+      const ts = tripStops(d.t);
+      d.vehicle = { id: v.id, occupancy: v.occupancy, lat: v.lat, lon: v.lon,
+        stops_away: Math.max(0, Math.ceil(d.pos - v.progress)) };
+      if (d.pos < v.progress - 0.25) { d.passed = true; continue; }
+      const h = Math.max(0, (ts.dep[d.pos] - v.sched_point) / 60);
+      const lp = parts(v.ts);
+      const f = features(v.delay, h, d.pos - v.progress, v.progress / (v.n_stops - 1), v.speed,
+        lp.h + lp.mi / 60, lp.dow);
+      const [lo, mid, hi] = predict(f, r.id, v.delay);
+      Object.assign(d, { source: "model", delay_min: Math.round(mid * 10) / 10,
+        eta: Math.max(n, d.sched + 60 * mid), eta_low: Math.max(n, d.sched + 60 * lo),
+        eta_high: Math.max(n, d.sched + 60 * hi) });
+    }
+    return deps.filter((d) => (includePassed || !d.passed) && d.eta >= n - 45);
+  }
+
+  /* ------------------------------------------------------------ JSON shapes (same as the old server) */
+  const brief = (r) => ({ route_id: r.id, short_name: r.short, long_name: r.long, color: r.color,
+    text_color: r.text, type: r.type === 1 ? "metro" : "bus", night: r.night });
+  const stopBrief = (s) => ({ stop_id: s.id, code: s.code, name: s.name, lat: s.lat, lon: s.lon,
+    parent: s.parent || null, wheelchair: s.wc === 1 });
+  function dirLabel(r, dir, head) {
+    if (r.type === 1) return head;
+    const d = r.dirs.find((x) => x.dir === dir);
+    return (d && d.label) || head;
+  }
+  function depJson(d) {
+    const r = routeIdx[A.tripRoute[d.t]], dir = A.tripDir[d.t], head = S.headsigns[A.tripHead[d.t]];
+    return { trip_id: String(A.tripId[d.t]), stop_id: stops[d.si].id, route: brief(r), direction_id: dir,
+      headsign: dirLabel(r, dir, head), sched: d.sched, eta: Math.round(d.eta),
+      eta_low: d.eta_low ? Math.round(d.eta_low) : null, eta_high: d.eta_high ? Math.round(d.eta_high) : null,
+      source: d.source, delay_min: d.delay_min, stm_eta: null, typical_delay: d.typical_delay,
+      vehicle: d.vehicle, wheelchair: A.tripWc[d.t] === 1 };
+  }
+  function vehJson(v) {
+    return { id: v.id, trip_id: v.trip_id, route_id: v.route_id, lat: v.lat, lon: v.lon, bearing: v.bearing,
+      delay: v.delay == null ? null : Math.round(v.delay * 10) / 10, occupancy: v.occupancy,
+      age: Math.round(now() - v.ts), direction_id: v.direction_id, kind: "bus" };
+  }
+
+  function nearby(lat, lon, radius = 650) {
+    const near = [];
+    for (const s of stops) {
+      if (s.type !== 0 || Math.abs(s.lat - lat) > 0.02 || Math.abs(s.lon - lon) > 0.03) continue;
+      const d = haversine(lat, lon, s.lat, s.lon);
+      if (d <= radius) near.push([s, d]);
+    }
+    near.sort((a, b) => a[1] - b[1]);
+    const top = near.slice(0, 60);
+    if (!top.length) return { groups: [], stops: [] };
+    const dist = new Map(top.map(([s, d]) => [s.i, d]));
+    const deps = enrich(departures(top.map(([s]) => s.i)));
+    const groups = new Map();
+    for (const d of deps) {
+      const key = A.tripRoute[d.t] + ":" + A.tripDir[d.t];
+      let g = groups.get(key);
+      const dd = dist.get(d.si);
+      if (!g || dd < g.dist - 1) groups.set(key, (g = { dist: dd, si: d.si, deps: [] }));
+      if (g.si === d.si) g.deps.push(d);
+    }
+    const out = [];
+    for (const g of groups.values()) {
+      const ds = g.deps.sort((a, b) => a.eta - b.eta).slice(0, 3);
+      if (!ds.length) continue;
+      const j = depJson(ds[0]);
+      out.push({ route: j.route, direction_id: j.direction_id, headsign: j.headsign,
+        stop: stopBrief(stops[g.si]), distance: Math.round(g.dist), departures: ds.map(depJson) });
+    }
+    out.sort((a, b) => (a.route.type !== "metro") - (b.route.type !== "metro") ||
+      Math.floor(a.distance / 150) - Math.floor(b.distance / 150) || a.departures[0].eta - b.departures[0].eta);
+    return { groups: out.slice(0, 40),
+      stops: top.slice(0, 40).map(([s, d]) => ({ ...stopBrief(s), distance: Math.round(d) })) };
+  }
+
+  function stop(id) {
+    let s = stopById.get(id);
+    if (!s) throw new Error("404 stop");
+    let ids = [s];
+    if (s.type === 1 || s.parent) {
+      ids = childrenOf.get(s.type === 1 ? s.id : s.parent) || [s];
+      s = ids[0];
+    }
+    const deps = enrich(departures(ids.map((x) => x.i), 7200)).sort((a, b) => a.eta - b.eta);
+    const rs = new Set();
+    for (const x of ids) for (const r of stopRoutes[x.i]) rs.add(r);
+    const routes = [...rs].map((r) => routeIdx[r]).sort((a, b) => a.short.length - b.short.length || (a.short < b.short ? -1 : 1));
+    return { stop: stopBrief(s), routes: routes.map(brief), departures: deps.slice(0, 40).map(depJson) };
+  }
+
+  function route(id) {
+    const r = routeById.get(id);
+    if (!r) throw new Error("404 route");
+    return { route: brief(r), directions: r.dirs.map((d) => ({
+      direction_id: d.dir, label: dirLabel(r, d.dir, d.headsign), headsign: d.headsign, shape: d.shape,
+      stops: d.stops.map((i) => ({ stop_id: stops[i].id, name: stops[i].name, lat: stops[i].lat, lon: stops[i].lon })) })) };
+  }
+
+  function routeTimes(id, dir) {
+    const r = routeById.get(id), d = r && r.dirs.find((x) => x.dir === dir);
+    if (!d) throw new Error("404 route dir");
+    const ri = routeIdx.indexOf(r);
+    const deps = enrich(departures(d.stops, 4500).filter((x) => A.tripRoute[x.t] === ri && A.tripDir[x.t] === dir));
+    const first = {};
+    for (const x of deps.sort((a, b) => a.eta - b.eta)) first[stops[x.si].id] ??= depJson(x);
+    return first;
+  }
+
+  function trip(id) {
+    const t = tripById.get(Number(id));
+    if (t === undefined) throw new Error("404 trip");
+    const ts = tripStops(t), v = RT.vehicles.get(String(id));
+    let mid = v && v.mid;
+    if (!mid) {
+      const n = now(), p = parts(n);
+      let best = null;
+      for (const off of [0, -1, 1]) {
+        const [y, m, d] = addDays(p.y, p.m, p.d, off);
+        if (!services(y, m, d)[A.tripSvc[t]]) continue;
+        const md = midnight(y, m, d), gap = Math.abs(md + (ts.dep[0] + ts.dep[ts.dep.length - 1]) / 2 - n);
+        if (!best || gap < best[0]) best = [gap, md];
+      }
+      mid = best ? best[1] : midnight(p.y, p.m, p.d);
+    }
+    const deps = ts.stops.map((s, k) => ({ t, si: s.i, pos: k, dep: ts.dep[k], mid, sched: mid + ts.dep[k] }));
+    enrich(deps, true);
+    const r = routeIdx[A.tripRoute[t]], dir = A.tripDir[t];
+    const rd = r.dirs.find((x) => x.dir === dir);
+    return { route: brief(r), headsign: dirLabel(r, dir, S.headsigns[A.tripHead[t]]),
+      vehicle: v ? vehJson(v) : null, shape: rd ? rd.shape : [],
+      stops: deps.map((d) => ({ stop_id: stops[d.si].id, name: stops[d.si].name, lat: stops[d.si].lat,
+        lon: stops[d.si].lon, sched: d.sched, eta: Math.round(d.eta), source: d.source,
+        eta_low: d.eta_low ? Math.round(d.eta_low) : null, eta_high: d.eta_high ? Math.round(d.eta_high) : null,
+        passed: !!d.passed })) };
+  }
+
+  let metroCache = { at: 0, data: [] };
+  function metroPositions() {
+    const n = now();
+    if (n - metroCache.at < 5) return metroCache.data;
+    const p = parts(n), secs = p.h * 3600 + p.mi * 60 + p.s, out = [];
+    for (const off of [0, -1]) {
+      const [y, m, d] = addDays(p.y, p.m, p.d, off);
+      const svc = services(y, m, d), s = secs - off * 86400;
+      for (const pat of metroPats) {
+        const t1 = A.patTripOff[pat];
+        for (let t = lowerBound(A.tripStart, A.patTripOff[pat], A.patTripOff[pat + 1], s - 7300);
+          t < A.patTripOff[pat + 1] && A.tripStart[t] <= s; t++) {
+          if (!svc[A.tripSvc[t]]) continue;
+          const ts = tripStops(t), last = ts.dep.length - 1;
+          if (s > ts.dep[last]) continue;
+          let i = 0;
+          while (i < last - 1 && ts.dep[i + 1] <= s) i++;
+          const f = Math.min(1, Math.max(0, (s - ts.dep[i]) / Math.max(1, ts.dep[i + 1] - ts.dep[i])));
+          const r = routeIdx[A.tripRoute[t]];
+          out.push({ id: "M" + A.tripId[t], trip_id: String(A.tripId[t]), route_id: r.id, kind: "metro",
+            lat: ts.lat[i] + f * (ts.lat[i + 1] - ts.lat[i]), lon: ts.lon[i] + f * (ts.lon[i + 1] - ts.lon[i]),
+            headsign: S.headsigns[A.tripHead[t]] });
+        }
+      }
+    }
+    metroCache = { at: n, data: out };
+    return out;
+  }
+
+  function vehicles(rid) {
+    const buses = [...RT.vehicles.values()].filter((v) => !rid || v.route_id === rid).map(vehJson);
+    const metro = metroPositions().filter((m) => !rid || m.route_id === rid);
+    const routes = {};
+    for (const v of [...buses, ...metro]) { const r = routeById.get(v.route_id); if (r) routes[v.route_id] = brief(r); }
+    return { buses, metro, routes };
+  }
+
+  function search(q) {
+    const toks = norm(q).split(/\s+/).filter(Boolean);
+    if (!toks.length) return { stops: [], routes: [] };
+    const routes = S.routes.filter((r) => norm(r.short) === toks[0] || toks.every((t) => norm(r.long).includes(t)))
+      .slice(0, 8).map(brief);
+    const seen = new Set(), found = [];
+    for (const s of stops) {
+      if (s.type !== 0 || !toks.every((t) => s.norm.includes(t))) continue;
+      const k = s.name + "|" + s.code;
+      if (seen.has(k)) continue;
+      seen.add(k); found.push(s);
+    }
+    found.sort((a, b) => (!a.name.startsWith("Station")) - (!b.name.startsWith("Station")) || a.name.length - b.name.length);
+    return { routes, stops: found.slice(0, 15).map((s) => ({ ...stopBrief(s),
+      routes: [...stopRoutes[s.i]].map((r) => routeIdx[r].short).sort((a, b) => a.length - b.length || (a < b ? -1 : 1)) })) };
+  }
+
+  function allRoutes() {
+    return S.routes.map(brief).sort((a, b) => (a.type !== "metro") - (b.type !== "metro") ||
+      a.night - b.night || (parseInt(a.short_name) || 9999) - (parseInt(b.short_name) || 9999));
+  }
+
+  function status() {
+    return { realtime_age: RT.updated ? Math.round(now() - RT.updated) : null,
+      realtime_error: RT.error, vehicles: RT.vehicles.size, trip_updates: 0, has_key: !!apiKey(),
+      model_loaded: true, model_metrics: M.metrics, data_built: S.built, feed_end: S.feed_end };
+  }
+
+  /* drop-in replacement for the old fetch("/api/...") */
+  async function api(path) {
+    const u = new URL(path, location.href), q = u.searchParams, seg = u.pathname.split("/").filter(Boolean).slice(1)
+      .map(decodeURIComponent);
+    switch (seg[0]) {
+      case "status": return status();
+      case "routes": return allRoutes();
+      case "search": return search(q.get("q") || "");
+      case "nearby": return nearby(+q.get("lat"), +q.get("lon"), +(q.get("radius") || 650));
+      case "stop": return stop(seg[1]);
+      case "route": return seg[2] === "times" ? routeTimes(seg[1], +(q.get("dir") || 0)) : route(seg[1]);
+      case "trip": return trip(seg[1]);
+      case "vehicles": return vehicles(q.get("route"));
+    }
+    throw new Error("404 " + path);
+  }
+
+  return { load, api, setKey, apiKey, poll, _predict: predict, _features: features };
+})();
