@@ -11,6 +11,7 @@ const Engine = (() => {
   const FEED = "https://api.stm.info/pub/od/gtfs-rt/ic/v2/vehiclePositions";
   const POLL_MS = 20000;
   let S, A, M;            // static json, typed arrays, model
+  let SEG = null;         // typical stop-to-stop travel times (segtimes.bin)
   let stops, stopById, childrenOf, stopPats, stopRoutes, routeById, routeIdx, tripById, metroPats;
 
   /* ------------------------------------------------------------ time */
@@ -52,11 +53,16 @@ const Engine = (() => {
   /* ------------------------------------------------------------ loading */
   const TYPES = { uint8: Uint8Array, uint16: Uint16Array, uint32: Uint32Array, int32: Int32Array };
   async function load() {
-    const [s, buf, m] = await Promise.all([
+    const [s, buf, m, sg] = await Promise.all([
       fetch("data/static.json").then((r) => r.json()),
       fetch("data/timetable.bin").then((r) => r.arrayBuffer()),
       fetch("data/model.json").then((r) => r.json()),
+      fetch("data/segtimes.bin").then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null),
     ]);
+    if (sg && new TextDecoder().decode(new Uint8Array(sg, 0, 4)) === "DSEG") {
+      const dv = new DataView(sg), nPos = dv.getUint32(4, true), nPairs = dv.getUint32(8, true);
+      SEG = { pid: new Uint32Array(sg, 12, nPos), tab: new Uint16Array(sg, 12 + 4 * nPos, nPairs * 10) };
+    }
     S = s;
     const dv = new DataView(buf);
     if (new TextDecoder().decode(new Uint8Array(buf, 0, 4)) !== "DSTM") throw new Error("bad timetable");
@@ -96,25 +102,60 @@ const Engine = (() => {
     for (let t = 0; t < A.tripId.length; t++) tripById.set(A.tripId[t], t);
 
     M = m;
-    M.w = {};
-    for (const [k, v] of Object.entries(m.weights)) {
-      const bin = atob(v.b64);
-      const u8 = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-      M.w[k] = new Float32Array(u8.buffer);
-    }
-    M.emb = M.w["emb.weight"].length / (Object.keys(m.route_index).length + 1);
+    const nR = Object.keys(m.route_index).length;
+    M.v2 = m.version === 2 && !!SEG;
+    const raw = m.version === 2 ? m.nets : [{ base: "cur", mean: m.mean, std: m.std, weights: m.weights }];
+    M.nets = raw.map((n) => {
+      const w = {};
+      for (const [k, v] of Object.entries(n.weights)) {
+        const bin = atob(v.b64);
+        const u8 = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+        w[k] = new Float32Array(u8.buffer);
+      }
+      return { w, mean: n.mean, std: n.std, base: n.base || "cur", emb: w["emb.weight"].length / (nR + 1) };
+    });
     startPolling();
   }
 
   function norm(s) { return String(s).toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, ""); }
 
   /* ------------------------------------------------------------ model */
+  const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+  // v1: 11 features (model.py make_features)
   function features(cur, h, ahead, prog, speed, hour, dow) {
-    const c = (x, a, b) => Math.min(b, Math.max(a, x));
+    const c = clamp;
     const hh = c(h, 0, 120), ah = 2 * Math.PI * hour / 24, ad = 2 * Math.PI * dow / 7;
     return [c(cur, -20, 40), hh, Math.log1p(hh), c(ahead, 0, 80), c(prog, 0, 1), c(speed, 0, 30),
       Math.sin(ah), Math.cos(ah), Math.sin(ad), Math.cos(ad), dow >= 5 ? 1 : 0];
+  }
+  // v2: 20 features, identical to research/experiments_lib.py feats_v2
+  function featuresV2(o) {
+    const c = clamp, h = c(o.h, 0, 120), ah = 2 * Math.PI * o.hour / 24, ad = 2 * Math.PI * o.dow / 7;
+    const cur = c(o.cur, -20, 40), has = o.trend != null;
+    return [cur, h, Math.log1p(h), c(o.ahead, 0, 80), o.prog, c(o.speed, 0, 30), Math.sin(ah), Math.cos(ah),
+      Math.sin(ad), Math.cos(ad), o.dow >= 5 ? 1 : 0, c(o.hist, 0, 150), c(o.hist - h, -30, 30),
+      c(o.hist / Math.max(h, 0.5), 0, 4), c(o.dist, 0, 40), o.cov, has ? c(o.trend, -10, 10) : 0,
+      has ? 1 : 0, o.speed < 0.5 ? 1 : 0, cur * Math.log1p(h)];
+  }
+  // same 10 buckets as build_dataset.bucket_of: 5 day-parts x weekday/weekend
+  const bucketOf = (hour, dow) => (hour < 6 ? 0 : hour < 9 ? 1 : hour < 15 ? 2 : hour < 18 ? 3 : 4) + (dow >= 5 ? 5 : 0);
+  // typical time (min), distance (km) and history coverage from progress po to stop k
+  function remaining(t, ts, po, k, b) {
+    const s0 = A.patOff[A.profPat[A.tripProf[t]]];
+    const i = Math.min(Math.floor(po), ts.dep.length - 2), f = po - i;
+    const kx = Math.cos(ts.lat[0] * Math.PI / 180) * 111320, ky = 110540;
+    let hr = 0, dist = 0, cov = 0;
+    for (let j = i; j < k; j++) {
+      const id = SEG.pid[s0 + j];
+      const v = id !== 0xFFFFFFFF ? SEG.tab[id * 10 + b] : 0;
+      const L = Math.hypot((ts.lon[j + 1] - ts.lon[j]) * kx, (ts.lat[j + 1] - ts.lat[j]) * ky);
+      const w = j === i ? 1 - f : 1;
+      hr += w * (v || ts.dep[j + 1] - ts.dep[j]);
+      dist += w * L;
+      if (v) cov++;
+    }
+    return { hist: hr / 60, dist: dist / 1000, cov: cov / Math.max(1, k - i) };
   }
   function dense(x, W, b, relu) {
     const n = b.length, k = x.length, y = new Float32Array(n);
@@ -127,16 +168,20 @@ const Engine = (() => {
     return y;
   }
   const softplus = (z) => (z > 20 ? z : Math.log1p(Math.exp(z)));
-  function predict(f, routeId, cur) {       // -> [low, mid, high] delay in minutes
-    const w = M.w, r = M.route_index[routeId] || 0, E = M.emb;
-    const x = new Float32Array(f.length + E);
-    for (let i = 0; i < f.length; i++) x[i] = (f[i] - M.mean[i]) / M.std[i];
-    x.set(w["emb.weight"].subarray(r * E, r * E + E), f.length);
-    let h = dense(x, w["net.0.weight"], w["net.0.bias"], true);
-    h = dense(h, w["net.2.weight"], w["net.2.bias"], true);
-    h = dense(h, w["net.4.weight"], w["net.4.bias"], true);
-    const o = dense(h, w["net.6.weight"], w["net.6.bias"], false);
-    return [cur + o[1] - softplus(o[0]), cur + o[1], cur + o[1] + softplus(o[2])];
+  // -> [low, mid, high] delay in minutes; bases = {cur, hist}; ensembles are averaged
+  function predict(f, routeId, bases) {
+    const r = M.route_index[routeId] || 0, out = [0, 0, 0];
+    for (const net of M.nets) {
+      const w = net.w, E = net.emb, x = new Float32Array(f.length + E);
+      for (let i = 0; i < f.length; i++) x[i] = (f[i] - net.mean[i]) / net.std[i];
+      x.set(w["emb.weight"].subarray(r * E, r * E + E), f.length);
+      let h = dense(x, w["net.0.weight"], w["net.0.bias"], true);
+      h = dense(h, w["net.2.weight"], w["net.2.bias"], true);
+      h = dense(h, w["net.4.weight"], w["net.4.bias"], true);
+      const o = dense(h, w["net.6.weight"], w["net.6.bias"], false), b = bases[net.base];
+      out[0] += b + o[1] - softplus(o[0]); out[1] += b + o[1]; out[2] += b + o[1] + softplus(o[2]);
+    }
+    return out.map((x) => x / M.nets.length);
   }
 
   /* ------------------------------------------------------------ trips & geometry */
@@ -277,21 +322,39 @@ const Engine = (() => {
     let [prog, dist] = project(v.lat, v.lon, ts.lat, ts.lon, lo, hi);
     if (dist > 400) [prog, dist] = project(v.lat, v.lon, ts.lat, ts.lon);
     const sp = schedAt(prog, ts.dep);
-    let mid;
-    if (/^\d{8}$/.test(v.start_date))
-      mid = midnight(+v.start_date.slice(0, 4), +v.start_date.slice(4, 6), +v.start_date.slice(6));
-    else { const p = parts(v.ts); mid = midnight(p.y, p.m, p.d); }
-    Object.assign(v, { progress: prog, sched_point: sp, mid, n_stops: ts.dep.length });
-    if (prog < 0.05 && v.ts < mid + ts.dep[0]) v.delay = 0;
+    // Service day: STM's start_date is the calendar date, but trips after midnight
+    // belong to the previous GTFS service day (times like 25:10). Try neighbouring
+    // days and keep the one that makes the bus's delay smallest.
+    let y, m, d;
+    if (/^\d{8}$/.test(v.start_date)) [y, m, d] = [+v.start_date.slice(0, 4), +v.start_date.slice(4, 6), +v.start_date.slice(6)];
+    else { const p = parts(v.ts); [y, m, d] = [p.y, p.m, p.d]; }
+    let mid = null, best = Infinity;
+    for (const off of [0, -1, 1]) {
+      const md = midnight(...addDays(y, m, d, off));
+      const err = Math.abs(v.ts - (md + sp));
+      if (err < best) { best = err; mid = md; }
+    }
+    Object.assign(v, { progress: prog, sched_point: sp, mid, n_stops: ts.dep.length, off_route: dist });
+    if (dist > 300 || now() - v.ts > 600) { v.delay = null; return; }   // detour/deadhead or stale GPS: don't guess
+    if (prog < 0.05 && v.ts < mid + ts.dep[0]) v.delay = 0;           // waiting at the first stop
     else v.delay = (v.ts - (mid + sp)) / 60;
+    // remember recent delays to measure whether the bus is gaining or losing time
+    const hist = (delayHist.get(v.id) || []).filter((h) => v.ts - h[0] < 900 && h[2] === v.trip_id);
+    if (!hist.length || hist[hist.length - 1][0] !== v.ts) hist.push([v.ts, v.delay, v.trip_id]);
+    delayHist.set(v.id, hist);
+    const old = hist.filter((h) => v.ts - h[0] >= 150 && v.ts - h[0] <= 420);
+    v.trend = old.length ? v.delay - old.reduce((b, h) => (Math.abs(v.ts - h[0] - 240) < Math.abs(v.ts - b[0] - 240) ? h : b))[1] : null;
   }
+  const delayHist = new Map();
 
   /* ------------------------------------------------------------ schedule queries */
   function lowerBound(arr, lo, hi, x) {
     while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m] < x) lo = m + 1; else hi = m; }
     return lo;
   }
-  function departures(stopIdx, horizon = 5400, back = 60) {
+  // back = 45 min so a bus running far behind schedule is still found; enrich()
+  // then drops trips that have passed or have no live bus and are overdue.
+  function departures(stopIdx, horizon = 5400, back = 2700) {
     const n = now(), p = parts(n), secs = p.h * 3600 + p.mi * 60 + p.s;
     const out = [];
     for (const off of [0, -1]) {
@@ -328,15 +391,24 @@ const Engine = (() => {
         stops_away: Math.max(0, Math.ceil(d.pos - v.progress)) };
       if (d.pos < v.progress - 0.25) { d.passed = true; continue; }
       const h = Math.max(0, (ts.dep[d.pos] - v.sched_point) / 60);
-      const lp = parts(v.ts);
-      const f = features(v.delay, h, d.pos - v.progress, v.progress / (v.n_stops - 1), v.speed,
-        lp.h + lp.mi / 60, lp.dow);
-      const [lo, mid, hi] = predict(f, r.id, v.delay);
+      const lp = parts(v.ts), hour = lp.h + lp.mi / 60, prog = v.progress / (v.n_stops - 1);
+      let f, bases = { cur: v.delay };
+      if (M.v2) {
+        const rem = remaining(d.t, ts, v.progress, d.pos, bucketOf(hour, lp.dow));
+        f = featuresV2({ cur: v.delay, h, ahead: d.pos - v.progress, prog, speed: v.speed, hour,
+          dow: lp.dow, trend: v.trend, ...rem });
+        bases.hist = v.delay + rem.hist - h;
+      } else {
+        f = features(v.delay, h, d.pos - v.progress, prog, v.speed, hour, lp.dow);
+      }
+      const [lo, mid, hi] = predict(f, r.id, bases);
       Object.assign(d, { source: "model", delay_min: Math.round(mid * 10) / 10,
         eta: Math.max(n, d.sched + 60 * mid), eta_low: Math.max(n, d.sched + 60 * lo),
         eta_high: Math.max(n, d.sched + 60 * hi) });
     }
-    return deps.filter((d) => (includePassed || !d.passed) && d.eta >= n - 45);
+    if (includePassed) return deps;
+    // keep: live buses that haven't passed; timetable-only trips not yet overdue
+    return deps.filter((d) => !d.passed && (d.source === "model" ? d.eta >= n - 45 : d.sched >= n - 90));
   }
 
   /* ------------------------------------------------------------ JSON shapes (same as the old server) */
@@ -532,7 +604,8 @@ const Engine = (() => {
   function status() {
     return { realtime_age: RT.updated ? Math.round(now() - RT.updated) : null,
       realtime_error: RT.error, vehicles: RT.vehicles.size, trip_updates: 0, has_key: !!apiKey(),
-      model_loaded: true, model_metrics: M.metrics, data_built: S.built, feed_end: S.feed_end };
+      model_loaded: true, model_metrics: M.metrics, model_version: M.v2 ? 2 : 1, model_method: M.method,
+      model_days: M.days, model_test_pairs: M.test_pairs, data_built: S.built, feed_end: S.feed_end };
   }
 
   /* drop-in replacement for the old fetch("/api/...") */

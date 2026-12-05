@@ -571,20 +571,38 @@ function keyDialog(firstRun = false) {
 $("#status").onclick = () => {
   const s = state.status || {};
   if (!s.has_key) return keyDialog();
-  const m = s.model_metrics;
-  const rows = m ? [m.overall, ...m.by_horizon].map((b) => {
-    const best = Math.min(b.mae_schedule, b.mae_persistence, b.mae_model);
-    const td = (x) => `<td class="${x === best ? "best" : ""}">${x.toFixed(2)}</td>`;
-    return `<tr><td>${b.bucket}</td>${td(b.mae_schedule)}${td(b.mae_persistence)}${td(b.mae_model)}<td>${Math.round(b.coverage_80 * 100)}%</td></tr>`;
-  }).join("") : "";
+  const m = s.model_metrics, v2 = s.model_version === 2;
+  let table = "";
+  if (m && v2) {
+    // one row per method tested on held-out days; the shipped one is highlighted
+    const show = [["timetable", "Timetable only"], ["delay holds", "Current delay holds"],
+      ["historical travel times", "Typical travel times"], ["current MLP (in app)", "Previous model"],
+      [s.model_method, "New model (in use)"]].filter(([k]) => m[k]);
+    const cols = ["MAE", "MAE 0-5", "MAE 5-15", "MAE 15-30", "MAE 30-90"];
+    const rows = show.map(([k, label]) => `<tr class="${k === s.model_method ? "best" : ""}"><td>${label}</td>${
+      cols.map((c) => `<td>${m[k][c] != null ? m[k][c].toFixed(1) : "–"}</td>`).join("")}</tr>`).join("");
+    const cov = m[s.model_method] && m[s.model_method].cover80;
+    table = `<table><tr><th>Method</th><th>All</th><th>&lt;5 min</th><th>5–15</th><th>15–30</th><th>30+</th></tr>${rows}</table>
+      <p style="font-size:12px">Average error in minutes, by how far ahead the bus is, on ${s.model_test_pairs ? s.model_test_pairs.toLocaleString() : ""} predictions from days the models never trained on.${
+      cov ? ` The real arrival fell inside the predicted range ${Math.round(cov * 100)}% of the time (target 80%).` : ""}</p>`;
+  } else if (m) {
+    const rows = [m.overall, ...m.by_horizon].map((b) => {
+      const best = Math.min(b.mae_schedule, b.mae_persistence, b.mae_model);
+      const td = (x) => `<td class="${x === best ? "best" : ""}">${x.toFixed(2)}</td>`;
+      return `<tr><td>${b.bucket}</td>${td(b.mae_schedule)}${td(b.mae_persistence)}${td(b.mae_model)}<td>${Math.round(b.coverage_80 * 100)}%</td></tr>`;
+    }).join("");
+    table = `<table><tr><th>Look-ahead</th><th>Timetable</th><th>Delay holds</th><th>Model</th><th>Range hit</th></tr>${rows}</table>
+      <p style="font-size:12px">Average error in minutes on days the model never trained on. "Range hit" is how often the real arrival fell inside the predicted range (target 80%).</p>`;
+  }
   $("#about").innerHTML = `<button class="icon-btn close press" onclick="this.closest('dialog').close()">✕</button>
     <h3>How predictions work</h3>
     <p>Everything runs on this phone. Live bus positions come from the STM feed every 20 s while the app is open.
-    Each bus is matched to its trip to see how late it is now, and a neural network trained on
-    ${m ? m.days : "?"} days of recorded positions predicts how that delay changes by the time it reaches your stop.</p>
+    Each bus is matched to its trip to see how late it is now. ${v2
+      ? `The model then adds up how long each stretch of road to your stop usually takes at this time of day
+    (learned from ${s.model_days || "weeks of"} days of recorded bus positions), and a neural network corrects that using the bus's delay, speed and whether it is catching up or falling behind.`
+      : `A neural network trained on ${m ? m.days : "?"} days of recorded positions predicts how that delay changes by the time it reaches your stop.`}</p>
     <p>Metro has no live feed, so trains are placed using the timetable.</p>
-    ${m ? `<table><tr><th>Look-ahead</th><th>Timetable</th><th>Delay holds</th><th>Model</th><th>Range hit</th></tr>${rows}</table>
-    <p style="font-size:12px">Average error in minutes on days the model never trained on. "Range hit" is how often the real arrival fell inside the predicted range (target 80%).</p>` : ""}
+    ${table}
     <p style="font-size:12px">Feed: ${s.realtime_error ? esc(s.realtime_error) : `${s.vehicles ?? 0} vehicles, ${s.realtime_age ?? "?"}s old`}
     · Timetable valid until ${esc(s.feed_end)}.</p>
     <p><button id="chg-key" class="ghost press">Change API key</button></p>`;

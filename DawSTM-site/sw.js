@@ -1,10 +1,10 @@
 // DawSTM service worker: keeps the app + timetable on the phone so it opens
 // instantly and works without signal (live positions need a connection).
 // Bump VERSION whenever you upload new files.
-const VERSION = "dawstm-2026-12-05a";
+const VERSION = "dawstm-2026-12-05b";
 const SHELL = ["./", "index.html", "styles.css", "engine.js", "app.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/apple-touch-icon.png",
-  "data/static.json", "data/timetable.bin", "data/model.json",
+  "data/static.json", "data/timetable.bin", "data/model.json", "data/segtimes.bin",
   "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css", "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"];
 
 self.addEventListener("install", (e) => {

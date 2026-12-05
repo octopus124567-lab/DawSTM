@@ -182,7 +182,7 @@ dialog p { color: var(--ink-2); font-size: 14px; line-height: 1.45; }
 dialog table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 10px 0; }
 dialog th, dialog td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--line); }
 dialog th:first-child, dialog td:first-child { text-align: left; }
-dialog td.best { color: var(--ok); font-weight: 700; }
+dialog td.best, dialog tr.best td { color: var(--ok); font-weight: 700; }
 dialog .close { float: right; }
 
 @media (max-width: 760px) {
