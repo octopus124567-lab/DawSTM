@@ -1,9 +1,9 @@
-// DawSTM service worker: keeps the app + timetable on the phone so it opens
+// Prochain Arrêt service worker: keeps the app + timetable on the phone so it opens
 // instantly and works without signal (live positions need a connection).
 // Bump VERSION whenever you upload new files.
-const VERSION = "dawstm-2026-12-05d";
+const VERSION = "pa-2026-12-05a";
 const SHELL = ["./", "index.html", "styles.css", "engine.js", "app.js", "manifest.webmanifest",
-  "icons/icon-192.png", "icons/apple-touch-icon.png",
+  "icons/icon-192.png", "icons/apple-touch-icon.png", "icons/logo.svg", "icons/favicon-64.png",
   "data/static.json", "data/timetable.bin", "data/model.json", "data/segtimes.bin",
   "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css", "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js",
   "https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css", "https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js",
@@ -15,7 +15,7 @@ self.addEventListener("install", (e) => {
 });
 self.addEventListener("activate", (e) => {
   e.waitUntil(caches.keys()
-    .then((ks) => Promise.all(ks.filter((k) => k.startsWith("dawstm-") && k !== VERSION).map((k) => caches.delete(k))))
+    .then((ks) => Promise.all(ks.filter((k) => k !== VERSION && k !== TILES).map((k) => caches.delete(k))))   // also clears old DawSTM caches
     .then(() => self.clients.claim()));
 });
 self.addEventListener("fetch", (e) => {

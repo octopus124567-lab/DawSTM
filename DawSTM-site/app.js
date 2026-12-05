@@ -1,4 +1,4 @@
-/* DawSTM — UI (all data comes from engine.js, on the device) */
+/* Prochain Arrêt — UI (all data comes from engine.js, on the device) */
 const $ = (s) => document.querySelector(s);
 const panel = $("#panel");
 const DEFAULT_LOC = [45.5153, -73.561]; // Berri-UQAM, used only if location is unavailable
@@ -21,17 +21,69 @@ document.addEventListener("touchstart", () => {}, { passive: true });
 const map = L.map("map", { zoomControl: false, zoomSnap: 0.25 }).setView(DEFAULT_LOC, 13);
 map.attributionControl.setPrefix(false);
 const DATA_CREDIT = "Data: STM, exo, REM";
-// clean vector basemap (OpenFreeMap Positron, no key needed); muted raster tiles if WebGL is unavailable
+
+/* ---------------------------------------------------------------- light / dark from the sun
+ * Dark once the sun is below the horizon where you are (sunset to sunrise), light while it's up.
+ * ?theme=dark / ?theme=light in the address forces one (for testing). */
+function sunElevation(date, lat, lon) {
+  const rad = Math.PI / 180, d = date.getTime() / 86400000 - 10957.5;   // days since J2000
+  const g = (357.529 + 0.98560028 * d) * rad, q = 280.459 + 0.98564736 * d;
+  const Lm = (q + 1.915 * Math.sin(g) + 0.02 * Math.sin(2 * g)) * rad, e = (23.439 - 0.00000036 * d) * rad;
+  const ra = Math.atan2(Math.cos(e) * Math.sin(Lm), Math.cos(Lm)), dec = Math.asin(Math.sin(e) * Math.sin(Lm));
+  const gmst = ((18.697374558 + 24.06570982441908 * d) % 24 + 24) % 24;
+  const ha = (gmst * 15 + lon) * rad - ra;
+  return Math.asin(Math.sin(lat * rad) * Math.sin(dec) + Math.cos(lat * rad) * Math.cos(dec) * Math.cos(ha)) / rad;
+}
+const FORCE_THEME = new URLSearchParams(location.search).get("theme");
+const Theme = {
+  dark: null,
+  get c() {
+    return this.dark
+      ? { ink: "#EFC88B", paper: "#050517", accent: "#E2704A", passed: "#3b3a52", net: "#EFC88B", netOp: 0.11 }
+      : { ink: "#050517", paper: "#FFFBF5", accent: "#CF5C36", passed: "#cdc4b6", net: "#CF5C36", netOp: 0.16 };
+  },
+};
+const STYLE = { light: "https://tiles.openfreemap.org/styles/positron", dark: "https://tiles.openfreemap.org/styles/dark" };
+let baseGL = null;
+// quieter map (no shops/POIs or house numbers), tinted toward the palette
+function tuneMap(ml) {
+  const dark = Theme.dark;
+  for (const l of ml.getStyle().layers) {
+    try {
+      if (/poi|housenumber|aerialway/.test(l.id)) ml.setLayoutProperty(l.id, "visibility", "none");
+      else if (l.type === "background") ml.setPaintProperty(l.id, "background-color", dark ? "#0a0a20" : "#f8f3ea");
+      else if (l.type === "fill" && /^water/.test(l.id)) ml.setPaintProperty(l.id, "fill-color", dark ? "#121233" : "#d6e0e6");
+    } catch {}
+  }
+}
+function applyTheme(force = false) {
+  const loc = state.gps || DEFAULT_LOC;
+  const dark = FORCE_THEME ? FORCE_THEME === "dark" : sunElevation(new Date(), loc[0], loc[1]) < -0.833;
+  if (dark === Theme.dark && !force) return;
+  const first = Theme.dark === null;
+  Theme.dark = dark;
+  document.documentElement.classList.toggle("dark", dark);
+  document.querySelector('meta[name="theme-color"]').content = dark ? "#050517" : "#FFFBF5";
+  if (baseGL) {
+    const ml = baseGL.getMaplibreMap();
+    if (!first) { ml.once("style.load", () => tuneMap(ml)); ml.setStyle(dark ? STYLE.dark : STYLE.light, { diff: false }); }
+  }
+  netLayer.eachLayer((l) => l.setStyle(netStyle(l.options._kind, l.options._color)));
+  if (!first && state.view) { state.drawnKey = null; render(); }
+  if (accCircle) accCircle.setStyle({ color: Theme.c.accent });
+}
+
+// clean vector basemap (OpenFreeMap Positron / Dark, no key needed); muted raster tiles if WebGL is unavailable
 (function baseMap() {
+  const loc = DEFAULT_LOC;
+  Theme.dark = FORCE_THEME ? FORCE_THEME === "dark" : sunElevation(new Date(), loc[0], loc[1]) < -0.833;
+  document.documentElement.classList.toggle("dark", Theme.dark);
   const gl = (() => { try { return !!document.createElement("canvas").getContext("webgl"); } catch { return false; } })();
   if (gl && window.maplibregl && L.maplibreGL) {
-    const base = L.maplibreGL({ style: "https://tiles.openfreemap.org/styles/positron", interactive: false,
+    baseGL = L.maplibreGL({ style: Theme.dark ? STYLE.dark : STYLE.light, interactive: false,
       attribution: `<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank">OSM</a> · ${DATA_CREDIT}` }).addTo(map);
-    const ml = base.getMaplibreMap();
-    ml.on("load", () => {   // even quieter: no shops/POIs or house numbers
-      for (const l of ml.getStyle().layers)
-        if (/poi|housenumber|aerialway/.test(l.id)) ml.setLayoutProperty(l.id, "visibility", "none");
-    });
+    const ml = baseGL.getMaplibreMap();
+    ml.once("load", () => tuneMap(ml));
   } else {
     document.body.classList.add("raster");
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19,
@@ -45,11 +97,13 @@ const netLayer = L.layerGroup().addTo(map);
 async function drawNetwork() {
   const lines = (await api("/api/network")).filter((l) => l.shape.length > 1 && !l.night);
   lines.sort((a, b) => (a.type === "bus" ? 0 : 1) - (b.type === "bus" ? 0 : 1));   // rail on top
-  for (const l of lines) {
-    const bus = l.type === "bus";
+  for (const l of lines)
     L.polyline(l.shape, { renderer: netRenderer, interactive: false, lineCap: "round", lineJoin: "round",
-      color: bus ? "#1283C6" : "#" + l.color, weight: bus ? 1.6 : 3, opacity: bus ? 0.16 : 0.5 }).addTo(netLayer);
-  }
+      _kind: l.type, _color: l.color, ...netStyle(l.type, l.color) }).addTo(netLayer);
+}
+function netStyle(kind, color) {
+  const bus = kind === "bus";
+  return { color: bus ? Theme.c.net : "#" + color, weight: bus ? 1.6 : 3, opacity: bus ? Theme.c.netOp : Theme.dark ? 0.6 : 0.5 };
 }
 const setNetFade = (on) => map.getPane("net").classList.toggle("faded", on);
 const selLayer = L.layerGroup().addTo(map);
@@ -130,6 +184,36 @@ function ringColor(delay) {
   if (delay < 5) return "#e98a00";
   return "#e0393e";
 }
+/* ---------------------------------------------------------------- stop moved / cancelled warnings */
+const WARN_ICON = `<svg viewBox="0 0 24 24" width="18" height="18" class="warn-ico"><path d="M12 3.5L2.5 20h19L12 3.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 10v4.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="17.2" r="1.25" fill="currentColor"/></svg>`;
+const issueTitle = (it) => ({ moved: "Stop moved", cancelled: "Stop cancelled", notice: "Service notice" }[it.kind] || "Stop not served");
+function issueText(it) {
+  if (it.text) return esc(it.text);
+  const n = it.skipped, what = isRail(it.route) ? "train" : "bus";
+  return `${n > 1 ? `The next ${n} ${what}es` : `The next ${what}`} on line ${esc(it.route.short_name)} ${n > 1 ? "are" : "is"} skipping this stop, usually because of a detour, a moved stop or a closure.`;
+}
+// a warning block; tapping the suggestion opens the closest stop that's still served
+function issueBox(it, dir = null) {
+  const a = it.alt;
+  return `<div class="alert"><div class="alert-ico">${WARN_ICON}</div><div class="alert-body">
+    <div class="alert-title">${issueTitle(it)} <span class="muted">· line ${esc(it.route.short_name)}</span></div>
+    <div class="alert-text">${issueText(it)}</div>
+    ${a ? `<button class="alert-alt press" data-alt="${esc(a.stop_id)}" data-alt-r="${esc(it.route.route_id)}" data-alt-d="${dir ?? ""}">
+      <span>Closest stop still served: <b>${esc(a.name)}</b> · ${a.distance < 1000 ? a.distance + " m" : (a.distance / 1000).toFixed(1) + " km"}</span>
+      <svg viewBox="0 0 24 24" width="14" height="14"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button>` : ""}
+  </div></div>`;
+}
+function wireAlerts(root = panel) {
+  root.querySelectorAll("[data-alt]").forEach((el) => (el.onclick = (e) => {
+    e.stopPropagation();
+    const d = el.dataset.altD;
+    go({ type: "route", id: el.dataset.altR, dir: d === "" ? null : +d, stop: el.dataset.alt });
+  }));
+}
+// short tag for a departure that won't come
+const offTag = (x) => (x.canceled ? `<span class="tag vlate">Cancelled</span>` : x.skips_stop ? `<span class="tag vlate">Skips this stop</span>` : "");
+const isOff = (x) => x.canceled || x.skips_stop;
+
 /* ---------------------------------------------------------------- pins (saved on this phone) */
 const PIN_ICON = `<svg viewBox="0 0 24 24" width="20" height="20"><path d="M14.5 3.5l6 6-2.3.8-3.7 3.7.4 4.5-1.9 1.9-3.6-3.6L4.5 21.7l-1-1 5.4-5.4-3.6-3.6 1.9-1.9 4.5.4 3.7-3.7z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>`;
 const STOP_ICON = `<svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="10" r="2.6" fill="currentColor"/></svg>`;
@@ -168,18 +252,20 @@ async function renderPinned(box) {
       if (p.type === "route") {
         const [det, up] = await Promise.all([getRoute(p.id),
           api(`/api/route/${enc(p.id)}/upcoming?dir=${p.dir}&stop=${enc(p.stop)}`)]);
-        const [f, ...rest] = up.departures.slice(0, 3);
+        const [f, ...rest] = up.departures.filter((x) => !isOff(x)).slice(0, 3);
+        const warn = up.issue ? `<div class="nl-warn">${WARN_ICON}<span>${issueTitle(up.issue)}${up.issue.alt ? ` · try ${esc(up.issue.alt.name)}` : ""}</span></div>` : "";
         const then = rest.length ? `then ${rest.map((x) => minsLabel(x.eta)).join(", ")}${rest.every((x) => minsTo(x.eta) < 60) ? " min" : ""}` : "";
         return `<div class="nl-line"><div class="nl-id">${lineMark(det.route)}</div><div class="nl-dirs">
           <div class="nl-dir" data-pin="${i}"><div class="nl-to"><div class="nl-head">${esc(p.label || f?.headsign || "")}</div>
-            <div class="nl-then">${[esc(up.stop.name), f ? then : "none in the next 4 h"].filter(Boolean).join(" · ")}</div></div>
+            <div class="nl-then">${[esc(up.stop.name), f ? then : "none in the next 4 h"].filter(Boolean).join(" · ")}</div>${warn}</div>
           <div class="nl-min">${f ? bigTime(f) : `<div class="big" style="color:var(--ink-3)">–</div>`}</div></div></div></div>`;
       }
       const d = await api(`/api/stop/${enc(p.id)}`);
-      const deps = d.departures.slice(0, 4);
+      const deps = d.departures.filter((x) => !isOff(x)).slice(0, 4);
+      const warn = d.issues.length ? `<div class="nl-warn">${WARN_ICON}<span>${issueTitle(d.issues[0])} for ${d.issues.map((x) => esc(x.route.short_name)).join(", ")}</span></div>` : "";
       return `<div class="nl-line"><div class="nl-id"><span class="lm stopmark">${STOP_ICON}</span></div><div class="nl-dirs">
         <div class="nl-dir" data-pin="${i}"><div class="nl-to"><div class="nl-head">${esc(d.stop.name)}</div>
-          <div class="nl-then">${deps.slice(1).map((x) => (minsTo(x.eta) < 60 ? `${esc(x.route.short_name)} in ${minsLabel(x.eta)} min` : `${esc(x.route.short_name)} at ${clock(x.eta)}`)).join(" · ") || "No departures soon"}</div></div>
+          <div class="nl-then">${deps.slice(1).map((x) => (minsTo(x.eta) < 60 ? `${esc(x.route.short_name)} in ${minsLabel(x.eta)} min` : `${esc(x.route.short_name)} at ${clock(x.eta)}`)).join(" · ") || "No departures soon"}</div>${warn}</div>
         <div class="nl-min">${deps[0] ? `<div class="pin-first">${esc(deps[0].route.short_name)}</div>${bigTime(deps[0])}` : ""}</div></div></div></div>`;
     } catch { return ""; }
   }));
@@ -250,7 +336,7 @@ function drawMe(ll, acc) {
   if (!meMarker) {
     meMarker = L.marker(ll, { zIndexOffset: 2000, interactive: false,
       icon: L.divIcon({ className: "", html: '<div class="me"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }) }).addTo(map);
-    accCircle = L.circle(ll, { radius: acc || 30, color: "#1283C6", weight: 1, fillOpacity: 0.08, interactive: false }).addTo(map);
+    accCircle = L.circle(ll, { radius: acc || 30, color: Theme.c.accent, weight: 1, fillOpacity: 0.08, interactive: false }).addTo(map);
   } else {
     meMarker.setLatLng(ll);
     accCircle.setLatLng(ll).setRadius(acc || 30);
@@ -269,6 +355,7 @@ function startGPS() {
     state.gps = ll;
     state.gpsState = "ok";
     drawMe(ll, p.coords.accuracy);
+    if (first) applyTheme();   // sunset where you actually are
     if (state.view?.type !== "home") return;
     if (first) { map.flyTo(ll, 16, { duration: 0.9 }); render({ first: true }); }
     else if (!state.lastNearby || distM(ll, state.lastNearby) > 75) render();
@@ -284,9 +371,9 @@ $("#locate").onclick = () => {
 function locationHelp() {
   $("#about").innerHTML = `<button class="icon-btn close press" onclick="this.closest('dialog').close()">✕</button>
     <h3>Turn on location</h3>
-    <p>DawSTM uses your position only on this phone to show nearby lines.</p>
+    <p>Prochain Arrêt uses your position only on this phone to show nearby lines.</p>
     <p>iPhone: <b>Settings › Privacy &amp; Security › Location Services › Safari Websites</b> → <b>While Using the App</b>.
-    Then close and reopen DawSTM.</p>`;
+    Then close and reopen Prochain Arrêt.</p>`;
   $("#about").showModal();
 }
 
@@ -307,7 +394,7 @@ async function viewHome(first) {
 
   stopLayer.clearLayers();
   d.stops.forEach((s) => {
-    L.circleMarker([s.lat, s.lon], { radius: 3.5, color: "#0B2A4A", weight: 1.5, opacity: 0.7, fillColor: "#fff", fillOpacity: 1 })
+    L.circleMarker([s.lat, s.lon], { radius: 3.5, color: Theme.c.ink, weight: 1.5, opacity: 0.7, fillColor: Theme.c.paper, fillOpacity: 1 })
       .bindTooltip(esc(s.name)).on("click", () => go({ type: "stop", id: s.stop_id })).addTo(stopLayer);
   });
   showStops();
@@ -336,9 +423,13 @@ async function viewHome(first) {
           const nexts = rest.map((x) => (minsTo(x.eta) >= 60 ? clock(x.eta) : `${Math.max(0, minsTo(x.eta))}`)).join(", ");
           const then = nexts ? `then ${nexts}${rest.every((x) => minsTo(x.eta) < 60) ? " min" : ""}` : "";
           const net = l.route.network !== "STM" ? l.route.network : "";
+          const it = g.issue;
+          const warn = !it ? "" : `<div class="nl-warn">${WARN_ICON}<span>${it.partial
+            ? `${it.skipped} upcoming bus${it.skipped > 1 ? "es skip" : " skips"} ${esc(it.stop.name)}`
+            : `${esc(it.stop.name)}: ${issueTitle(it).toLowerCase()}${it.alt ? ` · times are for ${esc(it.alt.name)}, ${it.alt.distance} m away` : ""}`}</span></div>`;
           return `<div class="nl-dir" data-r="${esc(g.route.route_id)}" data-d="${g.direction_id}" data-s="${esc(g.stop.stop_id)}">
             <div class="nl-to"><div class="nl-head">${esc(g.headsign)}</div>
-              <div class="nl-then">${[net, then].filter(Boolean).join(" · ")}</div></div>
+              <div class="nl-then">${[net, then].filter(Boolean).join(" · ")}</div>${warn}</div>
             <div class="nl-min">${bigTime(f)}</div>
           </div>`;
         }).join("")}</div>
@@ -406,14 +497,14 @@ async function viewRoute(v, first) {
     if (before.length > 1) L.polyline(before, { color, weight: 5, opacity: 0.3, interactive: false }).addTo(selLayer);
     let main = null;
     if (after.length > 1) {
-      L.polyline(after, { color: "#fff", weight: 10, opacity: 0.9, interactive: false }).addTo(selLayer);
+      L.polyline(after, { color: Theme.c.paper, weight: 10, opacity: 0.9, interactive: false }).addTo(selLayer);
       main = L.polyline(after, { color, weight: 6, opacity: 1, interactive: false }).addTo(selLayer);
       animateDraw(main);
     }
     D.stops.forEach((s, i) => {
       const passed = i < k;
-      L.circleMarker([s.lat, s.lon], { radius: i === k ? 8 : 4, color: passed ? "#b8bec7" : color,
-        weight: i === k ? 4 : 2, fillColor: "#fff", fillOpacity: 1 })
+      L.circleMarker([s.lat, s.lon], { radius: i === k ? 8 : 4, color: passed ? Theme.c.passed : color,
+        weight: i === k ? 4 : 2, fillColor: Theme.c.paper, fillOpacity: 1 })
         .bindTooltip(esc(s.name)).on("click", () => { v.stop = s.stop_id; render({ first: true }); }).addTo(selLayer);
     });
     const bounds = L.latLngBounds((main ? after : D.shape).map((p) => L.latLng(p[0], p[1])));
@@ -440,16 +531,17 @@ async function viewRoute(v, first) {
         `${nLive} bus${nLive === 1 ? "" : "es"} live in this direction`}</div></div>${pinButton(pinOf())}</div>
     ${det.directions.length > 1 ? `<div class="seg" style="--n:${det.directions.length};--k:${di}"><span class="pill"></span>
       ${det.directions.map((x, i) => `<button class="press ${i === di ? "on" : ""}" data-d="${x.direction_id}">→ ${esc(x.label)}</button>`).join("")}</div>` : ""}
+    ${up.issue ? issueBox(up.issue, v.dir) : ""}
     <div class="section-title">Upcoming at ${esc(S?.name)}${away != null ? ` <span class="muted">· ${away < 1000 ? away + " m" : (away / 1000).toFixed(1) + " km"}</span>` : ""}</div>
     <div class="up-list">${up.departures.length ? up.departures.map((x, i) => {
       const range = x.source === "model" && x.eta_high - x.eta_low >= 60
         ? `<span class="range-inline">likely ${Math.max(0, minsTo(x.eta_low))}–${Math.max(0, minsTo(x.eta_high))} min</span>` : "";
       const sa = x.vehicle && x.vehicle.stops_away != null
         ? (x.vehicle.stops_away === 0 ? "arriving" : `${x.vehicle.stops_away} stop${x.vehicle.stops_away > 1 ? "s" : ""} away`) : "";
-      return `<div class="up press ${isRT(x) ? "is-live" : ""}" data-i="${i}">
+      return `<div class="up press ${isRT(x) ? "is-live" : ""} ${isOff(x) ? "off" : ""}" data-i="${i}">
         <div class="up-time">${bigTime(x)}</div>
         <div class="up-mid">
-          <div class="up-line1">${sourceChip(x)}${delayTag(x)}</div>
+          <div class="up-line1">${isOff(x) ? offTag(x) : sourceChip(x) + delayTag(x)}</div>
           <div class="up-line2">${[
             (minsTo(x.eta) < 60 ? clock(x.eta) : "") + (isRT(x) && Math.abs(x.eta - x.sched) >= 60 ? ` <s>${clock(x.sched)}</s>` : ""),
             sa, range].filter((s) => s.trim()).join(" · ")}</div>
@@ -462,12 +554,14 @@ async function viewRoute(v, first) {
     <div class="line" style="--c:${color}">${D.stops.map((s, i) => {
       const t = times[s.stop_id];
       const tt = t ? (minsTo(t.eta) >= 60 ? clock(t.eta) : `${Math.max(0, minsTo(t.eta))} min`) : "—";
-      return `<div class="ls press ${i < k ? "passed" : ""} ${i === k ? "mine" : ""}" data-s="${esc(s.stop_id)}"><div class="rail"></div>
-        <div class="name">${esc(s.name)}${i === k ? ' <span class="you">your stop</span>' : ""}</div>
+      const sk = (times._skipped || {})[s.stop_id];
+      return `<div class="ls press ${i < k ? "passed" : ""} ${i === k ? "mine" : ""} ${sk ? "skipped" : ""}" data-s="${esc(s.stop_id)}"><div class="rail"></div>
+        <div class="name">${esc(s.name)}${i === k ? ' <span class="you">your stop</span>' : ""}${sk ? ` <span class="skip-tag">not served</span>` : ""}</div>
         <div class="t" style="color:${t && isRT(t) ? "var(--ok)" : "inherit"}">${tt}${t ? `<small>${isRT(t) ? "live" : "sched."}</small>` : ""}</div></div>`;
     }).join("")}</div>`;
 
   wirePin(pinOf());
+  wireAlerts();
   panel.querySelectorAll(".seg button").forEach((b, i) => (b.onclick = () => {
     if (+b.dataset.d === v.dir) return;
     const seg = b.parentElement;
@@ -497,7 +591,7 @@ async function viewStop(id, first) {
   state.focusRoute = state.focusDir = state.focusTrip = null;
   if (first) {
     selLayer.clearLayers(); state.drawnKey = null;
-    L.circleMarker([d.stop.lat, d.stop.lon], { radius: 9, color: "#1283C6", weight: 4, fillColor: "#fff", fillOpacity: 1 }).addTo(selLayer);
+    L.circleMarker([d.stop.lat, d.stop.lon], { radius: 9, color: Theme.c.accent, weight: 4, fillColor: Theme.c.paper, fillOpacity: 1 }).addTo(selLayer);
     map.flyTo([d.stop.lat, d.stop.lon], Math.max(map.getZoom(), 16), { duration: 0.7 });
     renderVehicles();
   }
@@ -508,16 +602,18 @@ async function viewStop(id, first) {
       <div class="meta">${d.stop.code ? `Stop ${esc(d.stop.code)}` : "Station"}${d.stop.wheelchair ? " · ♿ accessible" : ""}</div>
       <div class="chips">${d.routes.map((r) => `<span class="press" data-r="${esc(r.route_id)}">${badge(r, true)}</span>`).join("")}</div>
     </div>${pinButton(pin)}</div>
+    ${d.issues.map((it) => issueBox(it)).join("")}
     <div class="section-title">Next departures</div>
-    <div class="up-list">${deps.length ? deps.map((x, i) => `<div class="dep press" data-i="${i}">
+    <div class="up-list">${deps.length ? deps.map((x, i) => `<div class="dep press ${isOff(x) ? "off" : ""}" data-i="${i}">
       ${badge(x.route)}
       <div><div class="headsign">→ ${esc(x.headsign)}</div>
-        <div class="detail">${sourceChip(x)}${delayTag(x)}${x.vehicle ? occ(x.vehicle.occupancy) : ""}</div></div>
+        <div class="detail">${isOff(x) ? offTag(x) : sourceChip(x) + delayTag(x) + (x.vehicle ? occ(x.vehicle.occupancy) : "")}</div></div>
       <div class="times">${bigTime(x)}</div></div>`).join("") : `<div class="empty small">No departures in the next 2 hours.</div>`}</div>`;
   panel.querySelectorAll("[data-r]").forEach((el) => (el.onclick = () =>
     go({ type: "route", id: el.dataset.r, dir: null, stop: d.stop.stop_id })));
   panel.querySelectorAll(".dep").forEach((el) => (el.onclick = () => go({ type: "trip", id: deps[+el.dataset.i].trip_id })));
   wirePin(pin);
+  wireAlerts();
 }
 
 /* ---------------------------------------------------------------- trip page */
@@ -529,7 +625,7 @@ async function viewTrip(id, first) {
   if (first) {
     selLayer.clearLayers(); stopLayer.clearLayers(); state.drawnKey = null;
     const pl = L.polyline(d.shape, { color, weight: 6, opacity: 0.9 }).addTo(selLayer);
-    d.stops.forEach((s) => L.circleMarker([s.lat, s.lon], { radius: 4, color: s.passed ? "#b8bec7" : color, weight: 2, fillColor: "#fff", fillOpacity: 1 })
+    d.stops.forEach((s) => L.circleMarker([s.lat, s.lon], { radius: 4, color: s.passed ? Theme.c.passed : color, weight: 2, fillColor: Theme.c.paper, fillOpacity: 1 })
       .bindTooltip(esc(s.name)).addTo(selLayer));
     if (d.vehicle) map.flyTo([d.vehicle.lat, d.vehicle.lon], 15, { duration: 0.8 });
     else if (d.shape.length) map.flyToBounds(pl.getBounds(), { padding: [30, 30], duration: 0.8 });
@@ -541,10 +637,12 @@ async function viewTrip(id, first) {
     : `<span class="src sched">Schedule · no live bus yet</span>`;
   panel.innerHTML = `<div class="hero route-hero" style="--c:${color}">${badge(d.route)}
       <div><h2>→ ${esc(d.headsign)}</h2><div class="meta row">${status}</div></div></div>
+    ${d.canceled ? `<div class="alert"><div class="alert-ico">${WARN_ICON}</div><div class="alert-body">
+      <div class="alert-title">Trip cancelled</div><div class="alert-text">The STM has cancelled this trip. Take the next one.</div></div></div>` : ""}
     <div class="line" style="--c:${color}">${d.stops.map((s, i) => {
       const live = isRT(s);
-      const sub = s.passed ? "passed" : s.source === "model" && s.eta_high - s.eta_low >= 90 ? `${clock(s.eta_low)}–${clock(s.eta_high)}` : live ? "predicted" : "sched.";
-      return `<div class="ls ${s.passed ? "passed" : ""}" data-s="${esc(s.stop_id)}">
+      const sub = s.skipped ? "not served" : s.passed ? "passed" : s.source === "model" && s.eta_high - s.eta_low >= 90 ? `${clock(s.eta_low)}–${clock(s.eta_high)}` : live ? "predicted" : "sched.";
+      return `<div class="ls ${s.passed ? "passed" : ""} ${s.skipped ? "skipped" : ""}" data-s="${esc(s.stop_id)}">
         ${v && i === firstUpcoming && firstUpcoming > 0 ? `<div class="bus-here" style="top:0">🚌</div>` : ""}
         <div class="rail"></div><div class="name">${esc(s.name)}</div>
         <div class="t" style="color:${live && !s.passed ? "var(--ok)" : "inherit"}">${clock(s.passed ? s.sched : s.eta)}<small>${sub}</small></div></div>`;
@@ -658,6 +756,10 @@ async function loadStatus() {
     const live = s.realtime_age != null && s.realtime_age < 120 && !s.realtime_error;
     if (live && !state.wasLive) { render(); loadVehicles(); }
     state.wasLive = live;
+    // new skipped-stop / cancellation data: refresh the warnings on screen
+    const dk = `${s.disruptions_age != null}|${s.skipped_stops}|${s.canceled_trips}|${s.service_alerts}`;
+    if (state.disKey && dk !== state.disKey) render();
+    state.disKey = dk;
     if (!live && s.has_key) setTimeout(loadStatus, 3000);
     el.className = "status press " + (live ? "live" : "err");
     el.querySelector("span").textContent = !s.has_key ? "Add API key" : live ? `Live · ${s.vehicles} buses` :
@@ -666,7 +768,7 @@ async function loadStatus() {
 }
 function keyDialog(firstRun = false) {
   $("#about").innerHTML = `<button class="icon-btn close press" onclick="this.closest('dialog').close()">✕</button>
-    <h3>${firstRun ? "Welcome to DawSTM" : "STM API key"}</h3>
+    <h3>${firstRun ? "Bienvenue · Welcome to Prochain Arrêt" : "STM API key"}</h3>
     <p>Live bus positions come straight from the STM's open-data feed, which needs a free personal key.
     It's saved only on this device.</p>
     <p>1. Get a key from the <a href="https://www.stm.info/en/node/529" target="_blank" rel="noopener">STM developer portal</a>
@@ -722,6 +824,9 @@ $("#status").onclick = () => {
     ${table}
     <p style="font-size:12px">Feed: ${s.realtime_error ? esc(s.realtime_error) : `${s.vehicles ?? 0} vehicles, ${s.realtime_age ?? "?"}s old`}
     · Timetable valid until ${esc(s.feed_end)}.</p>
+    <p style="font-size:12px">Disruptions: ${s.disruptions_age == null ? "not loaded yet" :
+      `${s.skipped_stops} stops being skipped, ${s.canceled_trips} trips cancelled (updated ${Math.round(s.disruptions_age / 60)} min ago)`}${
+      s.service_alerts == null ? ". STM service messages need the “i3” subscription on your API key." : `, ${s.service_alerts} STM stop notices`}.</p>
     <p><button id="chg-key" class="ghost press">Change API key</button></p>`;
   $("#chg-key").onclick = () => keyDialog();
   $("#about").showModal();
@@ -742,5 +847,7 @@ $("#status").onclick = () => {
   if (!Engine.apiKey()) keyDialog(true);
   setInterval(loadVehicles, 12000);
   setInterval(loadStatus, 20000);
+  setInterval(applyTheme, 60000);   // sunrise / sunset
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") applyTheme(); });
   setInterval(() => { if (document.visibilityState === "visible") render(); }, 20000);
 })();

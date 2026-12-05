@@ -1,10 +1,11 @@
-/* DawSTM engine — everything the Python server did, running on the phone.
+/* Prochain Arrêt engine — everything the Python server did, running on the phone.
  *
  * Data (built by build_static.py):
  *   data/static.json    stops, lines, shapes, calendar
  *   data/timetable.bin  all current trips (pattern + timing profile encoding)
  *   data/model.json     delay model weights
- * Live data: STM GTFS-realtime vehiclePositions, fetched straight from api.stm.info.
+ * Live data: STM GTFS-realtime vehiclePositions + tripUpdates (skipped stops, cancelled trips),
+ * fetched straight from api.stm.info.
  */
 const Engine = (() => {
   const TZ = "America/Montreal";
@@ -233,12 +234,139 @@ const Engine = (() => {
   let pollTimer = null;
 
   function apiKey() { return localStorage.getItem("stmKey") || window.DAWSTM_KEY || ""; }
-  function setKey(k) { localStorage.setItem("stmKey", k.trim()); RT.error = null; poll(); }
+  function setKey(k) { localStorage.setItem("stmKey", k.trim()); RT.error = null; DIS.i3 = true; poll(); pollDisruptions(true); }
+
+  /* ------------------------------------------------------------ disruptions: skipped stops, cancelled trips, alerts
+   * tripUpdates marks each stop a trip will not serve (SKIPPED: detour, moved or closed stop) and each
+   * cancelled trip. The STM service-status messages (i3) add the reason text when the key is subscribed to them. */
+  const TU_FEED = "https://api.stm.info/pub/od/gtfs-rt/ic/v2/tripUpdates";
+  const I3_FEED = "https://api.stm.info/pub/od/i3/v2/messages/etatservice";
+  const DIS_MS = 4 * 60000;   // the trip feed is ~1.3 MB, so not every 20 s
+  const DIS = { skips: new Map(), canceled: new Set(), alerts: [], updated: 0, busy: false, i3: true };
+  async function pollDisruptions(force = false) {
+    const key = apiKey();
+    if (!key || DIS.busy || (!force && now() - DIS.updated < DIS_MS / 1000)) return;
+    DIS.busy = true;
+    try {
+      const r = await fetch(TU_FEED, { headers: { apiKey: key }, cache: "no-store" });
+      if (r.ok) {
+        const { skips, canceled } = decodeTripUpdates(new Uint8Array(await r.arrayBuffer()));
+        DIS.skips = skips; DIS.canceled = canceled; DIS.updated = now();
+      }
+      if (DIS.i3) {
+        const a = await fetch(I3_FEED, { headers: { apiKey: key }, cache: "no-store" }).catch(() => null);
+        if (!a || a.status === 400 || a.status === 401 || a.status === 403) DIS.i3 = false;   // key not subscribed
+        else if (a.ok) DIS.alerts = parseAlerts(await a.json());
+      }
+    } catch (e) { console.warn("disruptions", e); }
+    DIS.busy = false;
+  }
+  // protobuf: FeedEntity.trip_update -> trip (route, cancelled?) + stop_time_update (stop_id, SKIPPED?)
+  function decodeTripUpdates(buf) {
+    const td = new TextDecoder();
+    const varint = (p) => { let r = 0, m = 1, b; do { b = buf[p++]; r += (b & 127) * m; m *= 128; } while (b & 128); return [r, p]; };
+    function each(p, end, cb) {
+      while (p < end) {
+        let tag; [tag, p] = varint(p);
+        const f = Math.floor(tag / 8), wt = tag & 7;
+        if (wt === 0) { let v; [v, p] = varint(p); cb(f, v); }
+        else if (wt === 1) p += 8;
+        else if (wt === 2) { let n; [n, p] = varint(p); cb(f, p, p + n); p += n; }
+        else if (wt === 5) p += 4;
+        else throw new Error("protobuf wire type " + wt);
+      }
+    }
+    const str = (a, b) => td.decode(buf.subarray(a, b));
+    const skips = new Map(), canceled = new Set();
+    each(0, buf.length, (f, a, b) => {
+      if (f !== 2) return;
+      each(a, b, (f2, a2, b2) => {
+        if (f2 !== 3) return;
+        let trip = "", route = "", rel = 0;
+        const skipped = [];
+        each(a2, b2, (f3, a3, b3) => {
+          if (f3 === 1) each(a3, b3, (f4, a4, b4) => {
+            if (f4 === 1) trip = str(a4, b4); else if (f4 === 5) route = str(a4, b4); else if (f4 === 4) rel = a4;
+          });
+          else if (f3 === 2) {
+            let sid = "", sr = 0;
+            each(a3, b3, (f4, a4, b4) => { if (f4 === 4) sid = str(a4, b4); else if (f4 === 5) sr = a4; });
+            if (sr === 1 && sid) skipped.push(sid);
+          }
+        });
+        if (rel === 3) { canceled.add(trip); return; }
+        if (rel !== 0) return;
+        for (const sid of skipped) {
+          if (!skips.has(sid)) skips.set(sid, new Map());
+          const m = skips.get(sid);
+          if (!m.has(route)) m.set(route, new Set());
+          m.get(route).add(trip);
+        }
+      });
+    });
+    return { skips, canceled };
+  }
+  // STM i3 messages -> [{routes:Set(short names), stops:Set(stop codes), kind, text}]
+  function parseAlerts(j) {
+    const pick = (arr) => { arr = arr || []; return ((arr.find((x) => x.language === "en") || arr.find((x) => x.language === "fr") || arr[0] || {}).text || "").trim(); };
+    const out = [];
+    for (const a of j.alerts || []) {
+      const routes = new Set(), codes = new Set();
+      for (const e of a.informed_entities || []) {
+        if (e.route_short_name) routes.add(String(e.route_short_name));
+        if (e.stop_code) codes.add(String(e.stop_code));
+      }
+      if (!codes.size) continue;
+      const head = pick(a.header_texts), desc = pick(a.description_texts), all = norm(head + " " + desc);
+      const kind = /deplac|relocat|moved|temporaire|temporary/.test(all) ? "moved"
+        : /annul|cancel|ferm|clos|non desservi|not served|supprim/.test(all) ? "cancelled" : "notice";
+      out.push({ routes, codes, kind, text: desc || head });
+    }
+    return out;
+  }
+  const skipTrips = (s, r) => (DIS.skips.get(s.id) || new Map()).get(r.id);
+  // what's wrong at stop s for route r (or any route): skipped trips, alert text, the closest stop still served
+  function stopIssues(s, onlyRoute = null) {
+    const out = [];
+    const routes = onlyRoute ? [onlyRoute] : [...stopRoutes[s.i]].map((x) => routeIdx[x]);
+    for (const r of routes) {
+      const sk = skipTrips(s, r);
+      const al = DIS.alerts.find((a) => s.code && a.codes.has(String(s.code)) && (!a.routes.size || a.routes.has(r.short)));
+      if (!(sk && sk.size) && !al) continue;
+      out.push({ route: brief(r), skipped: sk ? sk.size : 0, kind: al ? al.kind : "skipped", text: al ? al.text : null,
+        alt: closestServed(s, r) });
+    }
+    return out;
+  }
+  // directions of route ri that stop at si
+  function dirsAt(si, ri) {
+    const ds = new Set();
+    for (const [p] of stopPats[si]) {
+      const t0 = A.patTripOff[p];
+      if (t0 < A.patTripOff[p + 1] && A.tripRoute[t0] === ri) ds.add(A.tripDir[t0]);
+    }
+    return ds;
+  }
+  // nearest stop of the same line and direction that buses are not skipping
+  function closestServed(s, r) {
+    const ri = routeIdx.indexOf(r), want = dirsAt(s.i, ri);
+    let best = null;
+    for (const c of stops) {
+      if (c.type !== 0 || c.i === s.i || Math.abs(c.lat - s.lat) > 0.02 || Math.abs(c.lon - s.lon) > 0.03) continue;
+      if (!stopRoutes[c.i].has(ri)) continue;
+      const sk = skipTrips(c, r);
+      if (sk && sk.size) continue;
+      if (want.size && ![...dirsAt(c.i, ri)].some((d) => want.has(d))) continue;
+      const dist = haversine(s.lat, s.lon, c.lat, c.lon);
+      if (dist < 2000 && (!best || dist < best.distance)) best = { ...stopBrief(c), distance: Math.round(dist) };
+    }
+    return best;
+  }
 
   function startPolling() {
     const tick = () => {
       clearTimeout(pollTimer);
-      if (document.visibilityState === "visible") poll();
+      if (document.visibilityState === "visible") { poll(); pollDisruptions(); }
       pollTimer = setTimeout(tick, POLL_MS);
     };
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") tick(); });
@@ -381,8 +509,9 @@ const Engine = (() => {
     const n = now();
     for (const d of deps) {
       const r = routeIdx[A.tripRoute[d.t]];
+      const tid = String(A.tripId[d.t]), sk = skipTrips(stops[d.si], r);
       Object.assign(d, { eta: d.sched, eta_low: null, eta_high: null, source: "schedule",
-        delay_min: null, vehicle: null });
+        delay_min: null, vehicle: null, canceled: DIS.canceled.has(tid), skip: !!(sk && sk.has(tid)) });
       const typ = (S.route_hour[r.id] || {})[String(Math.floor(d.dep / 3600) % 24)];
       d.typical_delay = typ ? typ[0] : null;
       const v = RT.vehicles.get(String(A.tripId[d.t]));
@@ -433,8 +562,9 @@ const Engine = (() => {
       headsign: dirLabel(r, dir, head), sched: d.sched, eta: Math.round(d.eta),
       eta_low: d.eta_low ? Math.round(d.eta_low) : null, eta_high: d.eta_high ? Math.round(d.eta_high) : null,
       source: d.source, delay_min: d.delay_min, stm_eta: null, typical_delay: d.typical_delay,
-      vehicle: d.vehicle, wheelchair: A.tripWc[d.t] === 1 };
+      vehicle: d.vehicle, wheelchair: A.tripWc[d.t] === 1, canceled: !!d.canceled, skips_stop: !!d.skip };
   }
+  const serving = (d) => !d.canceled && !d.skip;
   function vehJson(v) {
     return { id: v.id, trip_id: v.trip_id, route_id: v.route_id, lat: v.lat, lon: v.lon, bearing: v.bearing,
       delay: v.delay == null ? null : Math.round(v.delay * 10) / 10, occupancy: v.occupancy,
@@ -452,7 +582,14 @@ const Engine = (() => {
     const top = [...near.filter(([s]) => !s.rail).slice(0, 60), ...near.filter(([s]) => s.rail).slice(0, 30)];
     if (!top.length) return { groups: [], stops: [] };
     const dist = new Map(top.map(([s, d]) => [s.i, d]));
-    const deps = enrich(departures(top.map(([s]) => s.i)));
+    const all = enrich(departures(top.map(([s]) => s.i)));
+    // the closest stop of each line+direction, even if buses are skipping it right now
+    const closest = new Map();
+    for (const d of all) {
+      const key = A.tripRoute[d.t] + ":" + A.tripDir[d.t], c = closest.get(key), dd = dist.get(d.si);
+      if (!c || dd < c.dist) closest.set(key, { si: d.si, dist: dd });
+    }
+    const deps = all.filter(serving);   // cancelled trips and buses skipping the stop won't come
     const groups = new Map();
     for (const d of deps) {
       const key = A.tripRoute[d.t] + ":" + A.tripDir[d.t];
@@ -462,12 +599,20 @@ const Engine = (() => {
       if (g.si === d.si) g.deps.push(d);
     }
     const out = [];
-    for (const g of groups.values()) {
+    for (const [key, g] of groups) {
       const ds = g.deps.sort((a, b) => a.eta - b.eta).slice(0, 3);
       if (!ds.length) continue;
-      const j = depJson(ds[0]);
+      const j = depJson(ds[0]), r = routeIdx[A.tripRoute[ds[0].t]];
+      // warn when your closest stop for this line isn't being served; the list already shows the next one that is
+      const c = closest.get(key), cs = stops[c.si];
+      let issue = stopIssues(cs, r)[0] || null;
+      if (issue) {
+        issue.stop = stopBrief(cs);
+        if (c.si !== g.si) issue.alt = { ...stopBrief(stops[g.si]), distance: Math.round(haversine(cs.lat, cs.lon, stops[g.si].lat, stops[g.si].lon)) };
+        else { issue.alt = null; issue.partial = true; }   // some buses still stop here: the times shown are those
+      }
       out.push({ route: j.route, direction_id: j.direction_id, headsign: j.headsign,
-        stop: stopBrief(stops[g.si]), distance: Math.round(g.dist), departures: ds.map(depJson) });
+        stop: stopBrief(stops[g.si]), distance: Math.round(g.dist), departures: ds.map(depJson), issue });
     }
     out.sort((a, b) => RANK[a.route.type] - RANK[b.route.type] ||
       Math.floor(a.distance / 150) - Math.floor(b.distance / 150) || a.departures[0].eta - b.departures[0].eta);
@@ -487,7 +632,9 @@ const Engine = (() => {
     const rs = new Set();
     for (const x of ids) for (const r of stopRoutes[x.i]) rs.add(r);
     const routes = [...rs].map((r) => routeIdx[r]).sort((a, b) => a.short.length - b.short.length || (a.short < b.short ? -1 : 1));
-    return { stop: stopBrief(s), routes: routes.map(brief), departures: deps.slice(0, 40).map(depJson) };
+    const issues = [];
+    for (const x of ids) for (const it of stopIssues(x)) if (!issues.some((o) => o.route.route_id === it.route.route_id)) issues.push(it);
+    return { stop: stopBrief(s), routes: routes.map(brief), departures: deps.slice(0, 40).map(depJson), issues };
   }
 
   function route(id) {
@@ -504,7 +651,10 @@ const Engine = (() => {
     const ri = routeIdx.indexOf(r);
     const deps = enrich(departures(d.stops, 4500).filter((x) => A.tripRoute[x.t] === ri && A.tripDir[x.t] === dir));
     const first = {};
-    for (const x of deps.sort((a, b) => a.eta - b.eta)) first[stops[x.si].id] ??= depJson(x);
+    for (const x of deps.filter(serving).sort((a, b) => a.eta - b.eta)) first[stops[x.si].id] ??= depJson(x);
+    // stops on this line that buses are skipping right now
+    first._skipped = {};
+    for (const i of d.stops) { const sk = skipTrips(stops[i], r); if (sk && sk.size) first._skipped[stops[i].id] = sk.size; }
     return first;
   }
 
@@ -516,7 +666,7 @@ const Engine = (() => {
     const deps = enrich(departures([s.i], 4 * 3600)
       .filter((x) => A.tripRoute[x.t] === ri && A.tripDir[x.t] === dir))
       .sort((a, b) => a.eta - b.eta).slice(0, n);
-    return { stop: stopBrief(s), departures: deps.map(depJson) };
+    return { stop: stopBrief(s), departures: deps.map(depJson), issue: stopIssues(s, r)[0] || null };
   }
 
   function trip(id) {
@@ -540,11 +690,11 @@ const Engine = (() => {
     const r = routeIdx[A.tripRoute[t]], dir = A.tripDir[t];
     const rd = r.dirs.find((x) => x.dir === dir);
     return { route: brief(r), headsign: dirLabel(r, dir, S.headsigns[A.tripHead[t]]),
-      vehicle: v ? vehJson(v) : null, shape: rd ? rd.shape : [],
+      vehicle: v ? vehJson(v) : null, shape: rd ? rd.shape : [], canceled: DIS.canceled.has(String(id)),
       stops: deps.map((d) => ({ stop_id: stops[d.si].id, name: stops[d.si].name, lat: stops[d.si].lat,
         lon: stops[d.si].lon, sched: d.sched, eta: Math.round(d.eta), source: d.source,
         eta_low: d.eta_low ? Math.round(d.eta_low) : null, eta_high: d.eta_high ? Math.round(d.eta_high) : null,
-        passed: !!d.passed })) };
+        passed: !!d.passed, skipped: !!d.skip })) };
   }
 
   let metroCache = { at: 0, data: [] };
@@ -612,7 +762,8 @@ const Engine = (() => {
       realtime_error: RT.error, vehicles: RT.vehicles.size, trip_updates: 0, has_key: !!apiKey(),
       model_loaded: true, model_metrics: M.metrics, model_version: M.v2 ? 2 : 1, model_method: M.method,
       model_days: M.days, model_test_pairs: M.test_pairs, data_built: S.built, feed_end: S.feed_end,
-      feed_ends: S.feed_ends || {} };
+      feed_ends: S.feed_ends || {}, disruptions_age: DIS.updated ? Math.round(now() - DIS.updated) : null,
+      skipped_stops: DIS.skips.size, canceled_trips: DIS.canceled.size, service_alerts: DIS.i3 ? DIS.alerts.length : null };
   }
 
   /* every line drawn once, faint, for the map background (one direction per line) */
@@ -642,5 +793,5 @@ const Engine = (() => {
     throw new Error("404 " + path);
   }
 
-  return { load, api, setKey, apiKey, poll, _predict: predict, _features: features };
+  return { load, api, setKey, apiKey, poll, pollDisruptions, _predict: predict, _features: features };
 })();
