@@ -1,7 +1,7 @@
 // Prochain Arrêt service worker: keeps the app + timetable on the phone so it opens
 // instantly and works without signal (live positions need a connection).
 // Bump VERSION whenever you upload new files.
-const VERSION = "pa-2026-12-05e";
+const VERSION = "pa-2026-12-05f";
 const SHELL = ["./", "index.html", "styles.css", "engine.js", "app.js", "manifest.webmanifest",
   "icons/pa-icon-192.png", "icons/pa-apple-touch-icon.png", "icons/logo.svg", "icons/favicon-64.png",
   "data/static.json", "data/timetable.bin", "data/model.json", "data/segtimes.bin",

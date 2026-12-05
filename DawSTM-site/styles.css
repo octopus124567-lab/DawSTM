@@ -683,3 +683,16 @@ html.dark .fab { background: var(--black); box-shadow: 0 0 0 1px var(--line), 0 
   #grab:active i { background: var(--ink-3); width: 48px; }
   body.searching #grab { display: none; }
 }
+
+/* ================================================================ v10: list floats over a full-screen map (phone)
+   The map never changes size when the list moves (resizing it made it flash). */
+@media (max-width: 760px) {
+  #app { display: block; position: relative; height: 100dvh; overflow: hidden; }
+  #map { position: absolute; inset: 0; height: 100%; }
+  #sheet { position: absolute; left: 0; right: 0; bottom: 0; margin-top: 0;
+    top: calc(var(--map-h, 46dvh) - 18px); transition: top .35s var(--ease); }
+  body.searching #sheet { top: 0; }
+  .leaflet-bottom.leaflet-right { bottom: calc(100dvh - var(--map-h, 46dvh) + 20px); transition: bottom .35s var(--ease); }
+  #app.dragging #sheet, #app.dragging .leaflet-bottom { transition: none !important; }
+}
+.leaflet-vehgl-pane, .leaflet-vehgl-pane * { pointer-events: none !important; }
