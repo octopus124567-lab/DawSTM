@@ -40,7 +40,7 @@ const Theme = {
   get c() {
     return this.dark
       ? { ink: "#EFC88B", paper: "#050517", accent: "#CF5C36", passed: "rgba(239,200,139,.3)", net: "#EFC88B", netOp: 0.13 }
-      : { ink: "#050517", paper: "#EFC88B", accent: "#CF5C36", passed: "rgba(5,5,23,.3)", net: "#050517", netOp: 0.13 };
+      : { ink: "#050517", paper: "#FFFFFF", accent: "#CF5C36", passed: "rgba(5,5,23,.3)", net: "#050517", netOp: 0.13 };
   },
 };
 const STYLE = { light: "https://tiles.openfreemap.org/styles/positron", dark: "https://tiles.openfreemap.org/styles/dark" };
@@ -56,6 +56,7 @@ function tuneMap(ml) {
   for (const l of ml.getStyle().layers) {
     const id = l.id;
     if (/poi|housenumber|aerialway/.test(id)) { try { ml.setLayoutProperty(id, "visibility", "none"); } catch {} continue; }
+    if (!dark) continue;   // daytime: the plain light map, no tint
     if (l.type === "background") set(id, "background-color", c(0));
     else if (l.type === "fill") {
       set(id, "fill-color", c(/water/.test(id) ? (dark ? 0.1 : 0.17) : /building/.test(id) ? 0.08 : /park|wood|grass|landcover|landuse/.test(id) ? 0.045 : 0.03));
@@ -74,7 +75,7 @@ function applyTheme(force = false) {
   const first = Theme.dark === null;
   Theme.dark = dark;
   document.documentElement.classList.toggle("dark", dark);
-  document.querySelector('meta[name="theme-color"]').content = dark ? "#050517" : "#EFC88B";
+  document.querySelector('meta[name="theme-color"]').content = dark ? "#050517" : "#FFFFFF";
   if (baseGL) {
     const ml = baseGL.getMaplibreMap();
     if (!first) { ml.once("style.load", () => tuneMap(ml)); ml.setStyle(dark ? STYLE.dark : STYLE.light, { diff: false }); }
@@ -115,7 +116,8 @@ async function drawNetwork() {
 }
 function netStyle(kind, color) {
   const bus = kind === "bus";
-  return { color: bus ? Theme.c.net : "#" + color, weight: bus ? 1.6 : 3, opacity: bus ? Theme.c.netOp : Theme.dark ? 0.6 : 0.5 };
+  // every line in its own colour, faint for buses
+  return { color: "#" + color, weight: bus ? 1.6 : 3, opacity: bus ? (Theme.dark ? 0.2 : 0.16) : Theme.dark ? 0.6 : 0.5 };
 }
 const setNetFade = (on) => map.getPane("net").classList.toggle("faded", on);
 const selLayer = L.layerGroup().addTo(map);
@@ -265,7 +267,7 @@ async function renderPinned(box) {
         const [f, ...rest] = up.departures.filter((x) => !isOff(x)).slice(0, 3);
         const warn = up.issue ? `<div class="nl-warn">${WARN_ICON}<span>${issueTitle(up.issue)}${up.issue.alt ? ` · try ${esc(up.issue.alt.name)}` : ""}</span></div>` : "";
         const then = rest.length ? `then ${rest.map((x) => minsLabel(x.eta)).join(", ")}${rest.every((x) => minsTo(x.eta) < 60) ? " min" : ""}` : "";
-        return `<div class="nl-line"><div class="nl-id">${lineMark(det.route)}</div><div class="nl-dirs">
+        return `<div class="nl-line" style="--c:#${det.route.color}"><div class="nl-id">${lineMark(det.route)}</div><div class="nl-dirs">
           <div class="nl-dir" data-pin="${i}"><div class="nl-to"><div class="nl-head">${esc(p.label || f?.headsign || "")}</div>
             <div class="nl-then">${[esc(up.stop.name), f ? then : "none in the next 4 h"].filter(Boolean).join(" · ")}</div>${warn}</div>
           <div class="nl-min">${f ? bigTime(f) : `<div class="big" style="color:var(--ink-3)">–</div>`}</div></div></div></div>`;
@@ -426,7 +428,7 @@ async function viewHome(first) {
   } else {
     // plain list: one row per line, a sub-row per direction, hairlines between lines
     panel.innerHTML = banner + `<div class="list-title">Nearby</div><div class="nl">` + [...lines.values()].map((l) => `
-      <div class="nl-line">
+      <div class="nl-line" style="--c:#${l.route.color}">
         <div class="nl-id">${lineMark(l.route)}</div>
         <div class="nl-dirs">${l.dirs.map((g) => {
           const [f, ...rest] = g.departures;
@@ -447,7 +449,7 @@ async function viewHome(first) {
   }
   // pinned lines/stops below the nearby list (last result shown at once, then refreshed)
   panel.insertAdjacentHTML("beforeend", `<div id="pinned">${state.pinnedHTML || ""}</div>` +
-    `<p class="hint"><span class="hint-live">Orange</span> times are predicted from live GPS; the others are the timetable.</p>`);
+    `<p class="hint">Times with <span class="hint-live">${RT_ICON}</span> are predicted from live GPS; the others are the timetable.</p>`);
   const pbox = $("#pinned");
   if (state.pinnedHTML) wirePinnedRows(pbox, Pins.all());
   renderPinned(pbox);

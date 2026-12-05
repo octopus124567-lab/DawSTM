@@ -612,3 +612,46 @@ dialog td.best, dialog tr.best td { color: var(--orange); }
 .nl-warn svg { color: var(--orange); }
 .lm.rail { box-shadow: 0 0 0 1.5px var(--line); }
 #sheet::before { background: var(--line); }
+
+/* ================================================================ v7: neutral page, cream search bar, rows in each line's colour */
+:root {
+  --bg: #FFFFFF; --card: #FFFFFF;
+  --ink-2: rgba(5,5,23,.68); --ink-3: rgba(5,5,23,.48);
+  --line: rgba(5,5,23,.11); --hair: rgba(5,5,23,.08); --chip: rgba(5,5,23,.05); --press: rgba(5,5,23,.05);
+  --sky: rgba(207,92,54,.10); --float-bg: var(--cream);
+}
+html.dark { --float-bg: var(--cream); }
+.leaflet-container { background: #f2f3f0; }
+html.dark .leaflet-container { background: var(--black); }
+
+/* the search bar is the one cream element, in both themes */
+#float { background: var(--cream); color: rgba(5,5,23,.6); -webkit-backdrop-filter: none; backdrop-filter: none;
+  box-shadow: 0 1px 2px rgba(5,5,23,.12), 0 8px 26px rgba(5,5,23,.18); }
+html.dark #float { box-shadow: 0 8px 28px rgba(0,0,0,.5); }
+#float input, html.dark #float input { color: var(--black); }
+#float input::placeholder { color: rgba(5,5,23,.55); }
+#float .mag { color: var(--black); }
+.search .cancel { color: var(--black); }
+#float #back { color: var(--cream); }
+
+/* nearby + pinned: one softly tinted card per line, in that line's colour */
+.nl-line { --c: var(--ink); --tint: 13%; position: relative; overflow: hidden;
+  background: linear-gradient(100deg, color-mix(in srgb, var(--c) calc(var(--tint) + 5%), var(--bg)) 0%,
+    color-mix(in srgb, var(--c) var(--tint), var(--bg)) 100%);
+  border: 0; border-radius: 16px; margin: 8px 0; padding: 4px 14px 4px 16px; grid-template-columns: 60px 1fr; }
+.nl-line::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--c); opacity: .75; }
+html.dark .nl-line { --tint: 20%; }
+.nl-line:last-child { border-bottom: 0; }
+.nl-line .lm:not(.rail):not(.stopmark) { color: color-mix(in srgb, var(--c) 78%, var(--black)); }
+html.dark .nl-line .lm:not(.rail):not(.stopmark) { color: color-mix(in srgb, var(--c) 55%, var(--cream)); }
+.nl-line .lm.rail { box-shadow: none; }
+.nl-line .lm.stopmark { background: color-mix(in srgb, var(--c) 10%, transparent); }
+.nl-dir + .nl-dir { border-top: 1px solid color-mix(in srgb, var(--c) 18%, transparent); }
+.nl-dir:active { background: color-mix(in srgb, var(--c) 10%, transparent) !important; }
+.nl-then { color: var(--ink-2); }
+/* minutes in plain ink; the little signal icon marks a live prediction */
+.nl-min .big, .nl-min .big.rt, .nl-min .big.rt.late, .nl-min .big.rt.vlate { color: var(--ink); }
+.nl-min .big .rt-ico { color: var(--orange); }
+.hint-live .rt-ico { color: var(--orange); vertical-align: -1px; }
+.fab { background: var(--bg); box-shadow: 0 1px 2px rgba(5,5,23,.1), 0 6px 18px rgba(5,5,23,.16); }
+html.dark .fab { background: var(--black); box-shadow: 0 0 0 1px var(--line), 0 6px 18px rgba(0,0,0,.4); }
