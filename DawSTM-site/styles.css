@@ -667,3 +667,19 @@ html.dark .fab { background: var(--black); box-shadow: 0 0 0 1px var(--line), 0 
 .nl-min .big { font-size: 36px; letter-spacing: -1.4px; }
 .nl-min .big small { font-size: 13px; }
 .nl-head { font-size: 17px; }
+
+/* ================================================================ v9: draggable list sheet (phone) */
+#grab { display: none; }
+@media (max-width: 760px) {
+  #app { grid-template-rows: var(--map-h, 46dvh) 1fr; }
+  body.sheet-low #app { --map-h: calc(100dvh - 150px); }
+  #app.dragging, #app.dragging .fab { transition: none !important; }
+  .fab { top: calc(var(--map-h, 46dvh) - 74px);
+    transition: top .35s var(--ease), transform .18s var(--spring), background-color .15s, box-shadow .2s, opacity .2s; }
+  #sheet::before { display: none; }
+  #grab { display: flex; justify-content: center; align-items: center; height: 24px; flex-shrink: 0;
+    touch-action: none; cursor: grab; -webkit-user-select: none; user-select: none; }
+  #grab i { width: 40px; height: 5px; border-radius: 3px; background: var(--line); transition: background-color .15s, width .2s var(--ease); }
+  #grab:active i { background: var(--ink-3); width: 48px; }
+  body.searching #grab { display: none; }
+}

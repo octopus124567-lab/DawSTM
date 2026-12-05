@@ -111,24 +111,44 @@ async function drawNetwork() {
   const lines = (await api("/api/network")).filter((l) => l.shape.length > 1 && !l.night);
   lines.sort((a, b) => (a.type === "bus" ? 0 : 1) - (b.type === "bus" ? 0 : 1));   // rail on top
   for (const l of lines)
-    L.polyline(l.shape, { renderer: netRenderer, interactive: false, lineCap: "round", lineJoin: "round",
+    L.polyline(l.shape, { renderer: netRenderer, interactive: false, lineCap: "round", lineJoin: "round", smoothFactor: 1.5,
       _kind: l.type, _color: l.color, ...netStyle(l.type, l.color) }).addTo(netLayer);
 }
+// zoomed right out the bus web gets thinner and fainter so the metro/REM lines read clearly
+const netFar = () => (map.getZoom() < 12 ? 2 : map.getZoom() < 13.5 ? 1 : 0);
 function netStyle(kind, color) {
-  const bus = kind === "bus";
+  const bus = kind === "bus", far = netFar();
   // every line in its own colour, faint for buses
-  return { color: "#" + color, weight: bus ? 1.6 : 3, opacity: bus ? (Theme.dark ? 0.2 : 0.16) : Theme.dark ? 0.6 : 0.5 };
+  return { color: "#" + color, weight: bus ? [1.6, 1.2, 0.8][far] : [3, 2.6, 2.2][far],
+    opacity: bus ? (Theme.dark ? 0.2 : 0.16) * [1, 0.8, 0.6][far] : Theme.dark ? 0.6 : 0.5 };
+}
+let netFarNow = null;
+function restyleNet() {
+  if (netFar() === netFarNow) return;
+  netFarNow = netFar();
+  netLayer.eachLayer((l) => l.setStyle(netStyle(l.options._kind, l.options._color)));
 }
 const setNetFade = (on) => map.getPane("net").classList.toggle("faded", on);
 const selLayer = L.layerGroup().addTo(map);
 const stopLayer = L.layerGroup().addTo(map);
 const vehLayer = L.layerGroup().addTo(map);
 const vehMarkers = new Map();
+// zoomed out, vehicles are tiny dots painted on one canvas (fast) instead of ~1000 HTML icons
+map.createPane("vdots").style.zIndex = 590;
+const dotRenderer = L.canvas({ pane: "vdots", padding: 0.3 });
+const vehDots = new Map();
 let meMarker = null, accCircle = null;
 
 map.getContainer().classList.add("anim");
 map.on("zoomstart", () => map.getContainer().classList.remove("anim"));
-map.on("zoomend", () => { renderVehicles(); showStops(); setTimeout(() => map.getContainer().classList.add("anim"), 60); });
+map.on("zoomend", () => { restyleNet(); showStops(); setTimeout(() => map.getContainer().classList.add("anim"), 60); });
+map.on("moveend", () => renderVehicles());
+// keep Leaflet in step when the map area changes size (sheet dragged, search opened)
+if (window.ResizeObserver) {
+  let rq = 0;
+  new ResizeObserver(() => { cancelAnimationFrame(rq); rq = requestAnimationFrame(() => map.invalidateSize({ pan: false, debounceMoveend: true })); })
+    .observe(map.getContainer());
+}
 // individual stops only appear once you zoom in close
 function showStops() {
   if (map.getZoom() >= 16.5) { if (!map.hasLayer(stopLayer)) stopLayer.addTo(map); }
@@ -296,6 +316,7 @@ const minsLabel = (eta) => (minsTo(eta) >= 60 ? clock(eta) : `${Math.max(0, mins
 
 /* ---------------------------------------------------------------- navigation + motion */
 function go(view) {
+  if (state.sheet === "low") setSheet("half");   // bring the list back up to show what you tapped
   if (state.view) state.stack.push(state.view);
   state.view = view;
   closeSearch(false);
@@ -312,6 +333,63 @@ $("#back").onclick = () => {
   closeSearch(false);
   render({ first: true, dir: "back" });
 };
+
+/* ---------------------------------------------------------------- phone: slide the list down for more map
+ * Drag the handle (or pull down on the list when it's scrolled to the top) to lower the list so only
+ * a strip stays visible; tap the handle or drag it back up to raise it. */
+const SHEET_PEEK = 150;   // px of list left showing when lowered
+function setSheet(s) {
+  state.sheet = s;
+  document.body.classList.toggle("sheet-low", s === "low");
+  $("#grab").setAttribute("aria-label", s === "low" ? "Show the list" : "Show more map");
+}
+(function sheetDrag() {
+  const appEl = $("#app"), grab = $("#grab");
+  const phone = matchMedia("(max-width: 760px)");
+  const halfH = () => innerHeight * 0.46, lowH = () => innerHeight - SHEET_PEEK;
+  let d = null;
+  const begin = (y, fromPanel) => {
+    if (!phone.matches || state.searching) return;
+    const now = performance.now();
+    d = { y, h: map.getContainer().getBoundingClientRect().height, moved: false, fromPanel, lastY: y, lastT: now, v: 0 };
+  };
+  const move = (y, e) => {
+    if (!d) return;
+    const dy = y - d.y;
+    if (!d.moved) {
+      if (Math.abs(dy) < 8) return;
+      // from the list itself only a pull-down at the top (or any drag while lowered) moves the sheet;
+      // everything else is a normal scroll
+      if (d.fromPanel && !(state.sheet === "low" || (panel.scrollTop <= 0 && dy > 0))) { d = null; return; }
+      d.moved = true;
+      appEl.classList.add("dragging");
+    }
+    if (e.cancelable) e.preventDefault();
+    const now = performance.now();
+    d.v = (y - d.lastY) / Math.max(1, now - d.lastT); d.lastY = y; d.lastT = now;
+    const h = Math.max(halfH() - 40, Math.min(lowH() + 24, d.h + dy));
+    appEl.style.setProperty("--map-h", h + "px");
+  };
+  const end = () => {
+    if (!d) return;
+    const s = d; d = null;
+    if (!s.moved) { if (!s.fromPanel) setSheet(state.sheet === "low" ? "half" : "low"); return; }   // tap = toggle
+    const h = map.getContainer().getBoundingClientRect().height;
+    const low = s.v > 0.35 ? true : s.v < -0.35 ? false : h > (halfH() + lowH()) / 2;
+    appEl.classList.remove("dragging");
+    appEl.style.removeProperty("--map-h");
+    setSheet(low ? "low" : "half");
+  };
+  grab.addEventListener("pointerdown", (e) => { grab.setPointerCapture(e.pointerId); begin(e.clientY, false); });
+  grab.addEventListener("pointermove", (e) => move(e.clientY, e));
+  grab.addEventListener("pointerup", end);
+  grab.addEventListener("pointercancel", end);
+  panel.addEventListener("touchstart", (e) => begin(e.touches[0].clientY, true), { passive: true });
+  panel.addEventListener("touchmove", (e) => move(e.touches[0].clientY, e), { passive: false });
+  panel.addEventListener("touchend", end);
+  panel.addEventListener("touchcancel", end);
+  setSheet("half");
+})();
 
 let animTimer;
 function animateIn(dir) {
@@ -724,17 +802,40 @@ async function loadVehicles() {
 }
 function renderVehicles() {
   const { buses, metro, routes } = state.vehicles;
-  const small = map.getZoom() < 14;
-  const seen = new Set();
+  const z = map.getZoom();
+  const small = z < 14;
+  const view = map.getBounds().pad(0.25);
+  // dot size follows the zoom: specks for the whole island, small dots closer in
+  const dotR = Math.max(1.6, Math.min(5, (z - 9.5) * 1.05));
+  const seen = new Set(), seenDot = new Set();
   for (const v of [...buses, ...metro]) {
     const r = routes[v.route_id] || { color: "CF5C36", text_color: "050517", short_name: v.route_id };
     const isSel = state.focusTrip ? v.trip_id === state.focusTrip : false;
     const off = state.focusRoute && (v.route_id !== state.focusRoute ||
       (state.focusDir != null && v.direction_id !== state.focusDir));
-    // zoomed out you still see every vehicle; ones not on the line you're viewing are dimmed
-    const sm = (small || off) && !isSel;
     const rail = v.kind !== "bus";
     const ring = rail ? "#EFC88B" : ringColor(v.delay);
+    // full icons only where they help: the vehicle you picked, the line you're viewing, or
+    // everything on screen once zoomed in; the rest are canvas dots (ones off your line dimmed)
+    const big = isSel || (state.focusRoute ? !off : !small && view.contains([v.lat, v.lon]));
+    if (!big) {
+      seenDot.add(v.id);
+      const st = { radius: off ? dotR * 0.75 : rail ? dotR * 1.15 : dotR, fillColor: "#" + r.color,
+        fillOpacity: off ? 0.3 : 1, color: Theme.dark ? "#050517" : "#FFFFFF", weight: z < 12 ? 0.6 : 1.2,
+        opacity: off ? 0.3 : 0.9 };
+      const dk = [st.radius, st.fillColor, st.fillOpacity, st.color, st.weight].join("|");
+      let d = vehDots.get(v.id);
+      if (!d) {
+        d = L.circleMarker([v.lat, v.lon], { renderer: dotRenderer, bubblingMouseEvents: false, ...st })
+          .on("click", () => go({ type: "trip", id: v.trip_id })).addTo(vehLayer);
+        d._dk = dk; vehDots.set(v.id, d);
+      } else {
+        d.setLatLng([v.lat, v.lon]);
+        if (d._dk !== dk) { d._dk = dk; d.setStyle(st); d.setRadius(st.radius); }
+      }
+      continue;
+    }
+    const sm = false;
     const key = [sm, off, isSel, ring, v.bearing].join("|");
     seen.add(v.id);
     let m = vehMarkers.get(v.id);
@@ -757,6 +858,7 @@ function renderVehicles() {
     if (m._tip !== tip) { m._tip = tip; m.unbindTooltip().bindTooltip(tip, { className: "vt", direction: "top", offset: [0, -12] }); }
   }
   for (const [id, m] of vehMarkers) if (!seen.has(id)) { vehLayer.removeLayer(m); vehMarkers.delete(id); }
+  for (const [id, d] of vehDots) if (!seenDot.has(id)) { vehLayer.removeLayer(d); vehDots.delete(id); }
 }
 
 /* ---------------------------------------------------------------- status, key, model info */
