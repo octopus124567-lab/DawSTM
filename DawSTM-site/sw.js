@@ -1,7 +1,7 @@
 // Prochain Arrêt service worker: keeps the app + timetable on the phone so it opens
 // instantly and works without signal (live positions need a connection).
 // Bump VERSION whenever you upload new files.
-const VERSION = "pa-2026-12-05c";
+const VERSION = "pa-2026-12-05d";
 const SHELL = ["./", "index.html", "styles.css", "engine.js", "app.js", "manifest.webmanifest",
   "icons/pa-icon-192.png", "icons/pa-apple-touch-icon.png", "icons/logo.svg", "icons/favicon-64.png",
   "data/static.json", "data/timetable.bin", "data/model.json", "data/segtimes.bin",
@@ -11,7 +11,11 @@ const SHELL = ["./", "index.html", "styles.css", "engine.js", "app.js", "manifes
 const TILES = "tiles-v1";   // map tiles survive app updates
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // cache: "reload" skips the phone's HTTP cache (GitHub Pages keeps files 10 min), so a new
+  // version never gets saved with the previous version's files
+  e.waitUntil(caches.open(VERSION)
+    .then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: "reload" }))))
+    .then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", (e) => {
   e.waitUntil(caches.keys()
