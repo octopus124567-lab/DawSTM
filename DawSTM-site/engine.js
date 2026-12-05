@@ -547,8 +547,12 @@ const Engine = (() => {
   const RANK = { metro: 0, rem: 1, train: 2, bus: 3 };
   const kindOf = (r) => KIND[r.type] || "bus";
   const networkOf = (r) => (r.id.startsWith("exo:") ? "exo" : r.id.startsWith("rem:") ? "REM" : "STM");
-  const brief = (r) => ({ route_id: r.id, short_name: r.short, long_name: r.long, color: r.color,
-    text_color: r.text, type: kindOf(r), network: networkOf(r), night: r.night });
+  // buses wear the app palette (orange + black); metro, REM and exo keep their official line colours
+  const brief = (r) => {
+    const bus = kindOf(r) === "bus";
+    return { route_id: r.id, short_name: r.short, long_name: r.long, color: bus ? "CF5C36" : r.color,
+      text_color: bus ? "050517" : r.text, type: kindOf(r), network: networkOf(r), night: r.night };
+  };
   const stopBrief = (s) => ({ stop_id: s.id, code: s.code, name: s.name, lat: s.lat, lon: s.lon,
     parent: s.parent || null, wheelchair: s.wc === 1 });
   function dirLabel(r, dir, head) {

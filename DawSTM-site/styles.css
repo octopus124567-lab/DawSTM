@@ -438,22 +438,25 @@ body.searching #float { box-shadow: 0 1px 2px rgba(11,42,74,.06), 0 4px 14px rgb
 .route-hero .pin-btn { align-self: center; }html, body, #app { overflow: hidden; }   /* only the list scrolls, never the page */
 /* ================================================================ v5: Prochain Arrêt palette, light/dark from the sun */
 /* palette: ink #050517 · orange #CF5C36 · cream #EFC88B */
+/* strictly the three colours: lighter/darker tones are the ink or cream at lower opacity, never white or grey */
 :root {
-  --bg: #FFFBF5; --card: #FFFFFF; --ink: #050517; --ink-2: #4E4B5C; --ink-3: #8F8A93;
-  --line: #ECE3D4; --hair: #EFE7DA; --accent: #CF5C36; --accent-press: #B54A27; --navy: #050517;
-  --cream: #EFC88B; --sky: #FAF0DE; --chip: #F5EDE1; --press: #F6EEE2; --close: #D64933;
-  --float-bg: rgba(255,251,245,.92); --shade: 5,5,23;
-  --alert-bg: #FCEDE4; --alert-line: #F2CDBC; --alert-ink: #B4432A;
-  --ok: #1B9A56; --warn: #D98200; --bad: #D64933;
+  --black: #050517; --orange: #CF5C36; --cream: #EFC88B;
+  --bg: var(--cream); --card: var(--cream); --ink: var(--black);
+  --ink-2: rgba(5,5,23,.74); --ink-3: rgba(5,5,23,.52);
+  --line: rgba(5,5,23,.16); --hair: rgba(5,5,23,.13); --accent: var(--orange); --accent-press: var(--orange); --navy: var(--black);
+  --sky: rgba(207,92,54,.14); --chip: rgba(5,5,23,.08); --press: rgba(5,5,23,.07); --close: var(--orange);
+  --float-bg: rgba(239,200,139,.94); --shade: 5,5,23; --on-accent: var(--black);
+  --alert-bg: rgba(207,92,54,.16); --alert-line: rgba(207,92,54,.5); --alert-ink: var(--black);
+  --ok: var(--orange); --warn: var(--orange); --bad: var(--orange);
   color-scheme: light;
 }
 html.dark {
-  --bg: #050517; --card: #0E0E26; --ink: #F7EEDF; --ink-2: #C5B9A6; --ink-3: #8B8597;
-  --line: #22213D; --hair: #1B1A34; --accent: #E2704A; --accent-press: #F0875F; --navy: #EFC88B;
-  --sky: rgba(239,200,139,.09); --chip: #16162F; --press: #15152E; --close: #E5533B;
-  --float-bg: rgba(14,14,38,.88); --shade: 0,0,0;
-  --alert-bg: rgba(226,112,74,.13); --alert-line: rgba(226,112,74,.32); --alert-ink: #F2936F;
-  --ok: #3FCB80; --warn: #F2A43A; --bad: #FF6B57;
+  --bg: var(--black); --card: var(--black); --ink: var(--cream);
+  --ink-2: rgba(239,200,139,.76); --ink-3: rgba(239,200,139,.52);
+  --line: rgba(239,200,139,.18); --hair: rgba(239,200,139,.13); --navy: var(--cream);
+  --sky: rgba(207,92,54,.2); --chip: rgba(239,200,139,.09); --press: rgba(239,200,139,.07);
+  --float-bg: rgba(5,5,23,.92); --shade: 0,0,0;
+  --alert-bg: rgba(207,92,54,.18); --alert-line: rgba(207,92,54,.55); --alert-ink: var(--orange);
   color-scheme: dark;
 }
 html, body, #sheet { background: var(--bg); color: var(--ink); }
@@ -565,3 +568,47 @@ button.ghost { background: var(--card); color: var(--ink); border-color: var(--l
   text-transform: uppercase; color: var(--alert-ink); }
 .alert-alt span { flex: 1; min-width: 0; line-height: 1.35; }
 .alert-alt b { margin: 0; }
+
+/* ================================================================ v6: palette only, everywhere */
+/* anything that used to be white is cream, anything grey is ink/cream at lower opacity */
+.ls .rail::after { background: var(--bg); }
+.ls.mine .rail::after { border-color: var(--bg); }
+.ls .bus-here { color: var(--cream); box-shadow: 0 0 0 3px var(--bg), 0 2px 6px rgba(5,5,23,.3); }
+.veh .b { box-shadow: 0 0 0 2.5px var(--ring), 0 2px 5px rgba(5,5,23,.35); }
+.veh.metro .b, .veh.rail .b { box-shadow: 0 0 0 2px var(--cream), 0 0 0 3px var(--c), 0 2px 5px rgba(5,5,23,.3); }
+.veh.sel .b { box-shadow: 0 0 0 3px var(--cream), 0 0 0 6px var(--c), 0 3px 10px rgba(5,5,23,.4); }
+.veh.small .b { box-shadow: 0 0 0 1.5px var(--cream), 0 1px 2px rgba(5,5,23,.3); }
+.veh.small.dim .b { box-shadow: none; }
+.veh.dim, .veh.small.dim { filter: none; }
+.me { background: var(--orange); border-color: var(--cream); box-shadow: 0 0 0 6px rgba(207,92,54,.25), 0 1px 4px rgba(5,5,23,.4); }
+.radar::after { background: var(--bg); }
+.keyform button { background: var(--orange); color: var(--black); }
+#float #back { background: var(--orange); color: var(--cream); box-shadow: 0 2px 7px rgba(207,92,54,.45); }
+html:not(.dark) #float #back { color: var(--black); }
+.leaflet-control-attribution, .leaflet-control-attribution a { color: var(--ink-3) !important; }
+.status.live .dot { background: var(--orange); animation-name: pulse-pa; }
+@keyframes pulse-pa { 70% { box-shadow: 0 0 0 7px rgba(207,92,54,0); } 100% { box-shadow: 0 0 0 0 rgba(207,92,54,0); } }
+.status.err .dot { background: var(--ink-3); }
+.hint-live { color: var(--orange); }
+dialog::backdrop, dialog#about::backdrop { background: rgba(5,5,23,.45); }
+dialog#about { box-shadow: 0 0 0 1px var(--line), 0 20px 60px rgba(5,5,23,.35); }
+dialog td.best, dialog tr.best td { color: var(--orange); }
+
+/* live / delay colours: orange = live prediction, ink/cream chips for the rest */
+.big.rt, .big.rt.late, .big.rt.vlate, .nl-min .big.rt, .nl-min .big.rt.late, .nl-min .big.rt.vlate { color: var(--orange); }
+.src.live, html.dark .src.live { background: var(--orange); color: var(--black); }
+.tag.ok, html.dark .tag.ok { background: var(--chip); color: var(--ink); }
+.tag.late, html.dark .tag.late { background: var(--orange); color: var(--black); }
+.tag.vlate, html.dark .tag.vlate { background: var(--ink); color: var(--bg); }
+.tag.early, html.dark .tag.early { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--ink); }
+.occ i { background: var(--line); }
+.occ.l1 i:nth-child(-n+1), .occ.l2 i:nth-child(-n+2), .occ.l3 i:nth-child(-n+3) { background: var(--ink-2); }
+
+/* surfaces */
+.seg .pill, html.dark .seg .pill { background: var(--bg); box-shadow: 0 0 0 1px var(--line), 0 1px 3px rgba(5,5,23,.15); }
+.pin-btn.on, html.dark .pin-btn.on { background: var(--orange); color: var(--black); }
+.alert-ico { color: var(--orange); }
+.alert-alt { background: var(--chip); }
+.nl-warn svg { color: var(--orange); }
+.lm.rail { box-shadow: 0 0 0 1.5px var(--line); }
+#sheet::before { background: var(--line); }

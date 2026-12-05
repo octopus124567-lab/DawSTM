@@ -39,21 +39,32 @@ const Theme = {
   dark: null,
   get c() {
     return this.dark
-      ? { ink: "#EFC88B", paper: "#050517", accent: "#E2704A", passed: "#3b3a52", net: "#EFC88B", netOp: 0.11 }
-      : { ink: "#050517", paper: "#FFFBF5", accent: "#CF5C36", passed: "#cdc4b6", net: "#CF5C36", netOp: 0.16 };
+      ? { ink: "#EFC88B", paper: "#050517", accent: "#CF5C36", passed: "rgba(239,200,139,.3)", net: "#EFC88B", netOp: 0.13 }
+      : { ink: "#050517", paper: "#EFC88B", accent: "#CF5C36", passed: "rgba(5,5,23,.3)", net: "#050517", netOp: 0.13 };
   },
 };
 const STYLE = { light: "https://tiles.openfreemap.org/styles/positron", dark: "https://tiles.openfreemap.org/styles/dark" };
 let baseGL = null;
-// quieter map (no shops/POIs or house numbers), tinted toward the palette
+// quieter map (no shops/POIs or house numbers), repainted in the palette only:
+// land = cream (black at night), everything else = a blend of black into cream (or cream into black)
+const PAL = { black: [5, 5, 23], cream: [239, 200, 139] };
+const mixPal = (a, b, t) => `rgb(${a.map((x, i) => Math.round(x + (b[i] - x) * t)).join(",")})`;
 function tuneMap(ml) {
-  const dark = Theme.dark;
+  const dark = Theme.dark, base = dark ? PAL.black : PAL.cream, fg = dark ? PAL.cream : PAL.black;
+  const c = (t) => mixPal(base, fg, t);
+  const set = (id, k, v) => { try { ml.setPaintProperty(id, k, v); } catch {} };
   for (const l of ml.getStyle().layers) {
-    try {
-      if (/poi|housenumber|aerialway/.test(l.id)) ml.setLayoutProperty(l.id, "visibility", "none");
-      else if (l.type === "background") ml.setPaintProperty(l.id, "background-color", dark ? "#0a0a20" : "#f8f3ea");
-      else if (l.type === "fill" && /^water/.test(l.id)) ml.setPaintProperty(l.id, "fill-color", dark ? "#121233" : "#d6e0e6");
-    } catch {}
+    const id = l.id;
+    if (/poi|housenumber|aerialway/.test(id)) { try { ml.setLayoutProperty(id, "visibility", "none"); } catch {} continue; }
+    if (l.type === "background") set(id, "background-color", c(0));
+    else if (l.type === "fill") {
+      set(id, "fill-color", c(/water/.test(id) ? (dark ? 0.1 : 0.17) : /building/.test(id) ? 0.08 : /park|wood|grass|landcover|landuse/.test(id) ? 0.045 : 0.03));
+      set(id, "fill-outline-color", c(0.1));
+    } else if (l.type === "line") {
+      set(id, "line-color", c(/water|river/.test(id) ? 0.17 : /boundary|admin/.test(id) ? 0.2 : /rail/.test(id) ? 0.22
+        : /motorway|trunk|primary|major/.test(id) ? 0.24 : 0.14));
+    } else if (l.type === "symbol") { set(id, "text-color", c(0.62)); set(id, "text-halo-color", c(0)); }
+    else if (l.type === "fill-extrusion") set(id, "fill-extrusion-color", c(0.08));
   }
 }
 function applyTheme(force = false) {
@@ -63,7 +74,7 @@ function applyTheme(force = false) {
   const first = Theme.dark === null;
   Theme.dark = dark;
   document.documentElement.classList.toggle("dark", dark);
-  document.querySelector('meta[name="theme-color"]').content = dark ? "#050517" : "#FFFBF5";
+  document.querySelector('meta[name="theme-color"]').content = dark ? "#050517" : "#EFC88B";
   if (baseGL) {
     const ml = baseGL.getMaplibreMap();
     if (!first) { ml.once("style.load", () => tuneMap(ml)); ml.setStyle(dark ? STYLE.dark : STYLE.light, { diff: false }); }
@@ -83,7 +94,8 @@ function applyTheme(force = false) {
     baseGL = L.maplibreGL({ style: Theme.dark ? STYLE.dark : STYLE.light, interactive: false,
       attribution: `<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank">OSM</a> · ${DATA_CREDIT}` }).addTo(map);
     const ml = baseGL.getMaplibreMap();
-    ml.once("load", () => tuneMap(ml));
+    // repaint as soon as the style arrives (not after every tile has loaded)
+    if (ml.isStyleLoaded()) tuneMap(ml); else ml.once("style.load", () => tuneMap(ml));
   } else {
     document.body.classList.add("raster");
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19,
@@ -178,11 +190,9 @@ function occ(o) {
   return `<span class="occ l${lvl}" title="${label}"><i></i><i></i><i></i></span>`;
 }
 function ringColor(delay) {
-  if (delay == null) return "#ffffff";
-  if (delay <= -1) return "#6c5ce7";
-  if (delay < 1.5) return "#17a35b";
-  if (delay < 5) return "#e98a00";
-  return "#e0393e";
+  // palette only: cream ring = on time / no data, black ring = running late
+  if (delay == null || delay < 1.5) return "#EFC88B";
+  return "#050517";
 }
 /* ---------------------------------------------------------------- stop moved / cancelled warnings */
 const WARN_ICON = `<svg viewBox="0 0 24 24" width="18" height="18" class="warn-ico"><path d="M12 3.5L2.5 20h19L12 3.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 10v4.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="17.2" r="1.25" fill="currentColor"/></svg>`;
@@ -437,7 +447,7 @@ async function viewHome(first) {
   }
   // pinned lines/stops below the nearby list (last result shown at once, then refreshed)
   panel.insertAdjacentHTML("beforeend", `<div id="pinned">${state.pinnedHTML || ""}</div>` +
-    `<p class="hint"><span class="hint-live">Green</span> times are predicted from live GPS; grey times are the timetable.</p>`);
+    `<p class="hint"><span class="hint-live">Orange</span> times are predicted from live GPS; the others are the timetable.</p>`);
   const pbox = $("#pinned");
   if (state.pinnedHTML) wirePinnedRows(pbox, Pins.all());
   renderPinned(pbox);
@@ -715,14 +725,14 @@ function renderVehicles() {
   const small = map.getZoom() < 14;
   const seen = new Set();
   for (const v of [...buses, ...metro]) {
-    const r = routes[v.route_id] || { color: "009EE0", text_color: "FFFFFF", short_name: v.route_id };
+    const r = routes[v.route_id] || { color: "CF5C36", text_color: "050517", short_name: v.route_id };
     const isSel = state.focusTrip ? v.trip_id === state.focusTrip : false;
     const off = state.focusRoute && (v.route_id !== state.focusRoute ||
       (state.focusDir != null && v.direction_id !== state.focusDir));
     // zoomed out you still see every vehicle; ones not on the line you're viewing are dimmed
     const sm = (small || off) && !isSel;
     const rail = v.kind !== "bus";
-    const ring = rail ? "#ffffff" : ringColor(v.delay);
+    const ring = rail ? "#EFC88B" : ringColor(v.delay);
     const key = [sm, off, isSel, ring, v.bearing].join("|");
     seen.add(v.id);
     let m = vehMarkers.get(v.id);
