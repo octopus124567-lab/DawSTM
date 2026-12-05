@@ -430,6 +430,17 @@ const Engine = (() => {
     return first;
   }
 
+  /* next buses of one line + direction at one stop (the line page's main list) */
+  function upcoming(id, dir, stopId, n = 10) {
+    const r = routeById.get(id), s = stopById.get(stopId);
+    if (!r || !s) throw new Error("404 upcoming");
+    const ri = routeIdx.indexOf(r);
+    const deps = enrich(departures([s.i], 4 * 3600)
+      .filter((x) => A.tripRoute[x.t] === ri && A.tripDir[x.t] === dir))
+      .sort((a, b) => a.eta - b.eta).slice(0, n);
+    return { stop: stopBrief(s), departures: deps.map(depJson) };
+  }
+
   function trip(id) {
     const t = tripById.get(Number(id));
     if (t === undefined) throw new Error("404 trip");
@@ -478,6 +489,7 @@ const Engine = (() => {
           const f = Math.min(1, Math.max(0, (s - ts.dep[i]) / Math.max(1, ts.dep[i + 1] - ts.dep[i])));
           const r = routeIdx[A.tripRoute[t]];
           out.push({ id: "M" + A.tripId[t], trip_id: String(A.tripId[t]), route_id: r.id, kind: "metro",
+            direction_id: A.tripDir[t],
             lat: ts.lat[i] + f * (ts.lat[i + 1] - ts.lat[i]), lon: ts.lon[i] + f * (ts.lon[i + 1] - ts.lon[i]),
             headsign: S.headsigns[A.tripHead[t]] });
         }
@@ -533,7 +545,10 @@ const Engine = (() => {
       case "search": return search(q.get("q") || "");
       case "nearby": return nearby(+q.get("lat"), +q.get("lon"), +(q.get("radius") || 650));
       case "stop": return stop(seg[1]);
-      case "route": return seg[2] === "times" ? routeTimes(seg[1], +(q.get("dir") || 0)) : route(seg[1]);
+      case "route":
+        if (seg[2] === "times") return routeTimes(seg[1], +(q.get("dir") || 0));
+        if (seg[2] === "upcoming") return upcoming(seg[1], +(q.get("dir") || 0), q.get("stop"));
+        return route(seg[1]);
       case "trip": return trip(seg[1]);
       case "vehicles": return vehicles(q.get("route"));
     }

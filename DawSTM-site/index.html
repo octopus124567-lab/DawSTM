@@ -31,7 +31,8 @@
         </div>
         <div class="search">
           <svg viewBox="0 0 24 24" width="18" height="18"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16.5 16.5L21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-          <input id="q" type="search" placeholder="Search a stop, station or line (e.g. 496, Atwater)" autocomplete="off">
+          <input id="q" type="search" placeholder="Search any line or stop" autocomplete="off" enterkeyhint="search">
+          <button id="cancel" class="cancel press" type="button">Cancel</button>
         </div>
       </header>
       <main id="panel"></main>
@@ -48,8 +49,21 @@
   <script src="engine.js"></script>
   <script src="app.js"></script>
   <script>
-    if ("serviceWorker" in navigator && window.isSecureContext)
-      navigator.serviceWorker.register("sw.js").catch(console.warn);
+    // Install/refresh the offline copy. When a new version is uploaded, the app
+    // downloads it in the background and reloads itself once it's ready.
+    if ("serviceWorker" in navigator && window.isSecureContext) {
+      const hadController = !!navigator.serviceWorker.controller;
+      navigator.serviceWorker.register("sw.js").then((reg) => {
+        // home-screen apps resume without reloading, so check for updates on every return
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState === "visible") reg.update().catch(() => {});
+        });
+      }).catch(console.warn);
+      let reloading = false;
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (hadController && !reloading) { reloading = true; location.reload(); }
+      });
+    }
   </script>
 </body>
 </html>

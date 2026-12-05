@@ -1,7 +1,7 @@
 // DawSTM service worker: keeps the app + timetable on the phone so it opens
 // instantly and works without signal (live positions need a connection).
 // Bump VERSION whenever you upload new files.
-const VERSION = "dawstm-2026-12-04";
+const VERSION = "dawstm-2026-12-05a";
 const SHELL = ["./", "index.html", "styles.css", "engine.js", "app.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/apple-touch-icon.png",
   "data/static.json", "data/timetable.bin", "data/model.json",

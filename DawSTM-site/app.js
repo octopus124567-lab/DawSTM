@@ -1,21 +1,24 @@
-/* DawSTM — frontend */
+/* DawSTM — UI (all data comes from engine.js, on the device) */
 const $ = (s) => document.querySelector(s);
 const panel = $("#panel");
-const DEFAULT_LOC = [45.5153, -73.561]; // Berri-UQAM
+const DEFAULT_LOC = [45.5153, -73.561]; // Berri-UQAM, used only if location is unavailable
 const TZ = "America/Montreal";
-
-// Everything runs on the device: the engine answers the same paths the old server did.
 const api = async (p) => Engine.api(p);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const bootAt = Date.now();
 
 const state = {
-  loc: null, view: null, stack: [], vehicles: { buses: [], metro: [], routes: {} },
-  focusRoute: null, focusTrip: null, routeCache: {},
+  gps: null, gpsState: "pending", lastNearby: null,
+  view: null, stack: [], vehicles: { buses: [], metro: [], routes: {} },
+  focusRoute: null, focusDir: null, focusTrip: null, routeCache: {}, drawnKey: null,
 };
 
+// make :active work on iOS so presses feel physical
+document.addEventListener("touchstart", () => {}, { passive: true });
+
 /* ---------------------------------------------------------------- map */
-const map = L.map("map", { zoomControl: false }).setView(DEFAULT_LOC, 15);
+const map = L.map("map", { zoomControl: false, zoomSnap: 0.25 }).setView(DEFAULT_LOC, 13);
 L.control.zoom({ position: "topright" }).addTo(map);
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
   attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Data: STM',
@@ -25,15 +28,11 @@ const selLayer = L.layerGroup().addTo(map);
 const stopLayer = L.layerGroup().addTo(map);
 const vehLayer = L.layerGroup().addTo(map);
 const vehMarkers = new Map();
-let meMarker = null;
+let meMarker = null, accCircle = null;
 
 map.getContainer().classList.add("anim");
 map.on("zoomstart", () => map.getContainer().classList.remove("anim"));
-map.on("zoomend", () => {
-  renderVehicles();
-  setTimeout(() => map.getContainer().classList.add("anim"), 60);
-});
-map.on("contextmenu", (e) => setLoc(e.latlng.lat, e.latlng.lng, false));
+map.on("zoomend", () => { renderVehicles(); setTimeout(() => map.getContainer().classList.add("anim"), 60); });
 
 /* ---------------------------------------------------------------- helpers */
 function badge(r, sm = false) {
@@ -46,13 +45,14 @@ const clock = (epoch) => new Date(epoch * 1000).toLocaleTimeString("en-CA",
   { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: TZ });
 const isRT = (d) => d.source === "model" || d.source === "stm";
 const RT_ICON = `<svg class="rt-ico" viewBox="0 0 12 12"><path d="M2 10a8 8 0 0 1 8-8" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/><path d="M2 6.5A4.5 4.5 0 0 1 6.5 2" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg>`;
-
-function delayClass(d) {
-  if (d == null) return "";
-  if (d >= 5) return "vlate";
-  if (d >= 1.5) return "late";
-  return "";
+function distM(a, b) {
+  const r = Math.PI / 180, x = Math.sin((b[0] - a[0]) * r / 2) ** 2 +
+    Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin((b[1] - a[1]) * r / 2) ** 2;
+  return 12742000 * Math.asin(Math.sqrt(x));
 }
+const here = () => state.gps || DEFAULT_LOC;
+
+function delayClass(d) { return d == null ? "" : d >= 5 ? "vlate" : d >= 1.5 ? "late" : ""; }
 function bigTime(d) {
   const m = minsTo(d.eta);
   const cls = isRT(d) ? `rt ${delayClass(d.delay_min)}` : "";
@@ -64,13 +64,18 @@ function bigTime(d) {
 function delayTag(d) {
   if (!isRT(d)) {
     if (d.typical_delay != null && d.typical_delay >= 1)
-      return `<span class="tag sched" title="Median delay for this line at this hour, from your recorded data">Scheduled · usually +${Math.round(d.typical_delay)} min</span>`;
-    return `<span class="tag sched">Scheduled</span>`;
+      return `<span class="tag sched" title="Median delay for this line at this hour">usually +${Math.round(d.typical_delay)} min</span>`;
+    return "";
   }
   const x = d.delay_min ?? 0;
   if (x <= -1) return `<span class="tag early">${Math.round(-x)} min early</span>`;
   if (x < 1.5) return `<span class="tag ok">On time</span>`;
   return `<span class="tag ${x >= 5 ? "vlate" : "late"}">${Math.round(x)} min late</span>`;
+}
+function sourceChip(d) {
+  return isRT(d)
+    ? `<span class="src live" title="Predicted from the bus's live GPS position">${RT_ICON}Live GPS</span>`
+    : `<span class="src sched" title="No live position yet: timetable time">Schedule</span>`;
 }
 function occ(o) {
   const lvl = { empty: 1, many_seats: 1, few_seats: 2, standing: 3, crushed: 3, full: 3 }[o];
@@ -85,306 +90,473 @@ function ringColor(delay) {
   if (delay < 5) return "#e98a00";
   return "#e0393e";
 }
-function loading() { panel.innerHTML = `<div class="empty">Loading…</div>`; }
+const minsLabel = (eta) => (minsTo(eta) >= 60 ? clock(eta) : `${Math.max(0, minsTo(eta))}`);
 
-/* ---------------------------------------------------------------- navigation */
-function go(view, push = true) {
-  if (push && state.view) state.stack.push(state.view);
+/* ---------------------------------------------------------------- navigation + motion */
+function go(view) {
+  if (state.view) state.stack.push(state.view);
   state.view = view;
-  $("#back").hidden = state.stack.length === 0;
-  $("#q").value = "";
-  render(true);
+  closeSearch(false);
+  render({ first: true, dir: "fwd" });
+}
+function goHome() {
+  state.stack = [];
+  state.view = { type: "home" };
+  render({ first: true, dir: "back" });
 }
 $("#back").onclick = () => {
   if (!state.stack.length) return;
   state.view = state.stack.pop();
-  $("#back").hidden = state.stack.length === 0;
-  render(true);
+  closeSearch(false);
+  render({ first: true, dir: "back" });
 };
 
-async function render(first = false) {
+let animTimer;
+function animateIn(dir) {
+  clearTimeout(animTimer);
+  panel.classList.remove("enter", "enter-fwd", "enter-back", "enter-fade");
+  let i = 0;
+  for (const el of panel.querySelectorAll(":scope > *, .line > .ls, .up-list > *, .lc-dir"))
+    el.style.setProperty("--i", Math.min(i++, 14));
+  void panel.offsetWidth;  // restart animation
+  panel.classList.add("enter", dir === "back" ? "enter-back" : dir === "fwd" ? "enter-fwd" : "enter-fade");
+  animTimer = setTimeout(() => panel.classList.remove("enter", "enter-fwd", "enter-back", "enter-fade"), 1100);
+}
+
+async function render({ first = false, dir = null } = {}) {
   const v = state.view;
-  if (!v) return;
-  if (first) loading();
+  if (!v || state.searching) return;
+  $("#back").hidden = state.stack.length === 0;
   try {
     if (v.type === "home") await viewHome(first);
     else if (v.type === "stop") await viewStop(v.id, first);
-    else if (v.type === "route") await viewRoute(v.id, v.dir, first);
+    else if (v.type === "route") await viewRoute(v, first);
     else if (v.type === "trip") await viewTrip(v.id, first);
-    else if (v.type === "lines") await viewLines();
+    if (first) { if (dir) panel.scrollTop = 0; animateIn(dir); }
   } catch (e) {
     console.error(e);
     if (first) panel.innerHTML = `<div class="empty">Couldn't load this view.<br><small>${esc(e.message)}</small></div>`;
   }
 }
 
-/* ---------------------------------------------------------------- views */
+/* ---------------------------------------------------------------- location (follows your GPS) */
+function drawMe(ll, acc) {
+  if (!meMarker) {
+    meMarker = L.marker(ll, { zIndexOffset: 2000, interactive: false,
+      icon: L.divIcon({ className: "", html: '<div class="me"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }) }).addTo(map);
+    accCircle = L.circle(ll, { radius: acc || 30, color: "#1283C6", weight: 1, fillOpacity: 0.08, interactive: false }).addTo(map);
+  } else {
+    meMarker.setLatLng(ll);
+    accCircle.setLatLng(ll).setRadius(acc || 30);
+  }
+}
+function startGPS() {
+  if (!navigator.geolocation) { state.gpsState = "denied"; return; }
+  navigator.geolocation.watchPosition((p) => {
+    const ll = [p.coords.latitude, p.coords.longitude];
+    if (!(ll[0] > 45.3 && ll[0] < 45.8 && ll[1] > -74.1 && ll[1] < -73.3)) {
+      state.gpsState = "outside";
+      if (state.view?.type === "home") render();
+      return;
+    }
+    const first = !state.gps;
+    state.gps = ll;
+    state.gpsState = "ok";
+    drawMe(ll, p.coords.accuracy);
+    if (state.view?.type !== "home") return;
+    if (first) { map.flyTo(ll, 16, { duration: 0.9 }); render({ first: true }); }
+    else if (!state.lastNearby || distM(ll, state.lastNearby) > 75) render();
+  }, (e) => {
+    if (e.code === 1) { state.gpsState = "denied"; if (state.view?.type === "home") render({ first: true }); }
+  }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 });
+}
+$("#locate").onclick = () => {
+  if (state.gps) map.flyTo(state.gps, Math.max(map.getZoom(), 16), { duration: 0.7 });
+  else if (state.gpsState === "denied") locationHelp();
+  if (state.view?.type === "home") render();
+};
+function locationHelp() {
+  $("#about").innerHTML = `<button class="icon-btn close press" onclick="this.closest('dialog').close()">✕</button>
+    <h3>Turn on location</h3>
+    <p>DawSTM uses your position only on this phone to show nearby lines.</p>
+    <p>iPhone: <b>Settings › Privacy &amp; Security › Location Services › Safari Websites</b> → <b>While Using the App</b>.
+    Then close and reopen DawSTM.</p>`;
+  $("#about").showModal();
+}
+
+/* ---------------------------------------------------------------- home: nearby lines (one card per line) */
 async function viewHome(first) {
-  state.focusRoute = state.focusTrip = null;
-  if (first) selLayer.clearLayers();
-  if (!state.loc) return;
-  const [lat, lon] = state.loc;
-  const d = await api(`/api/nearby?lat=${lat}&lon=${lon}&radius=650`);
-  if (state.view.type !== "home") return;
+  state.focusRoute = state.focusDir = state.focusTrip = null;
+  if (first) { selLayer.clearLayers(); state.drawnKey = null; renderVehicles(); }
+  if (state.gpsState === "pending" && Date.now() - bootAt < 6000) {
+    panel.innerHTML = `<div class="finding"><div class="radar"></div>Finding your location…</div>`;
+    setTimeout(() => { if (state.view?.type === "home" && !state.gps) render({ first: true }); }, 6200 - (Date.now() - bootAt));
+    return;
+  }
+  const loc = here();
+  if (first && state.stack.length === 0) map.flyTo(loc, 16, { duration: 0.8 });
+  state.lastNearby = loc;
+  const d = await api(`/api/nearby?lat=${loc[0]}&lon=${loc[1]}&radius=650`);
+  if (state.view.type !== "home" || state.searching) return;
 
   stopLayer.clearLayers();
   d.stops.forEach((s) => {
-    L.circleMarker([s.lat, s.lon], { radius: 5, color: "#16181d", weight: 2, fillColor: "#fff", fillOpacity: 1 })
-      .bindTooltip(esc(s.name)).on("click", () => go({ type: "stop", id: s.stop_id }))
-      .addTo(stopLayer);
+    L.circleMarker([s.lat, s.lon], { radius: 5, color: "#0B2A4A", weight: 2, fillColor: "#fff", fillOpacity: 1 })
+      .bindTooltip(esc(s.name)).on("click", () => go({ type: "stop", id: s.stop_id })).addTo(stopLayer);
   });
 
-  if (!d.groups.length) {
-    panel.innerHTML = `<div class="empty">No departures within 650 m in the next 90 minutes.<br><br>
-      Right-click the map (or drag the blue dot) to look somewhere else.</div>${linesLink()}`;
-    return;
+  // merge the two directions of each line into one card
+  const lines = new Map();
+  for (const g of d.groups) {
+    if (!lines.has(g.route.route_id)) lines.set(g.route.route_id, { route: g.route, dirs: [] });
+    lines.get(g.route.route_id).dirs.push(g);
   }
-  panel.innerHTML = `<div class="section-title">Nearby lines</div>` + d.groups.map((g, i) => {
-    const [first, ...rest] = g.departures;
-    const nexts = rest.map((x) => (minsTo(x.eta) >= 60 ? clock(x.eta) : `${Math.max(0, minsTo(x.eta))}`)).join(", ");
-    return `<div class="card" data-i="${i}">
-      ${badge(g.route)}
-      <div class="mid">
-        <div class="head">${esc(g.headsign)}</div>
-        <div class="sub">${esc(g.stop.name)} · ${g.distance} m</div>
-      </div>
-      <div class="times">${bigTime(first)}
-        <div class="next">${nexts ? `then ${nexts}${minsTo(rest[rest.length - 1].eta) < 60 ? " min" : ""}` : "&nbsp;"}</div>
-      </div></div>`;
-  }).join("") + linesLink() +
-    `<p class="hint">Green times with the signal icon are live predictions; grey times are timetable only.
-     Right-click the map or drag the blue dot to change location.</p>`;
-  panel.querySelectorAll(".card").forEach((el) => {
-    const g = d.groups[+el.dataset.i];
-    el.onclick = () => go({ type: "stop", id: g.stop.stop_id });
-  });
-  bindLinesLink();
-}
-const linesLink = () => `<div class="section-title">Browse</div>
-  <div class="route-row" id="all-lines"><span class="badge" style="background:#e6e8ec;color:#16181d">All</span>
-  <div><div class="name">All metro & bus lines</div><div class="sub">Maps, stops and live vehicles</div></div></div>`;
-function bindLinesLink() { const el = $("#all-lines"); if (el) el.onclick = () => go({ type: "lines" }); }
+  for (const l of lines.values()) l.dirs.sort((a, b) => a.direction_id - b.direction_id);
 
+  const banner = state.gpsState === "denied" ? `<div class="banner press" id="loc-help">📍 Location is off, so this shows downtown. <u>Turn it on</u></div>`
+    : state.gpsState === "outside" ? `<div class="banner">📍 You're outside Montréal, so this shows downtown.</div>`
+    : !state.gps ? `<div class="banner">📍 Still looking for GPS… showing downtown for now.</div>` : "";
+
+  if (!lines.size) {
+    panel.innerHTML = banner + `<div class="empty">No departures within 650 m in the next 90 minutes.<br><br>Search any line or stop above.</div>`;
+  } else {
+    panel.innerHTML = banner + `<div class="section-title">Lines near you</div>` + [...lines.values()].map((l) => `
+      <div class="line-card">
+        <div class="lc-head press" data-r="${esc(l.route.route_id)}">${badge(l.route)}
+          <div class="lc-name">${esc(l.route.long_name)}</div>
+          <svg class="chev" viewBox="0 0 24 24" width="18" height="18"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+        </div>
+        ${l.dirs.map((g) => {
+          const [f, ...rest] = g.departures;
+          const nexts = rest.map((x) => (minsTo(x.eta) >= 60 ? clock(x.eta) : `${Math.max(0, minsTo(x.eta))} min`)).join(", ");
+          return `<div class="lc-dir press" data-r="${esc(g.route.route_id)}" data-d="${g.direction_id}" data-s="${esc(g.stop.stop_id)}">
+            <div class="lc-mid"><div class="lc-to">→ ${esc(g.headsign)}</div>
+              <div class="sub">${esc(g.stop.name)} · ${g.distance} m</div></div>
+            <div class="times">${bigTime(f)}<div class="next">${nexts ? `then ${nexts}` : "&nbsp;"}</div></div>
+          </div>`;
+        }).join("")}
+      </div>`).join("") +
+      `<p class="hint">Green times with the signal icon are predicted from live GPS. Grey times are the timetable.</p>`;
+  }
+  panel.querySelectorAll(".lc-dir").forEach((el) => (el.onclick = () =>
+    go({ type: "route", id: el.dataset.r, dir: +el.dataset.d, stop: el.dataset.s })));
+  panel.querySelectorAll(".lc-head").forEach((el) => (el.onclick = () => {
+    const row = el.parentElement.querySelector(".lc-dir");
+    go({ type: "route", id: el.dataset.r, dir: row ? +row.dataset.d : null, stop: row ? row.dataset.s : null });
+  }));
+  const lh = $("#loc-help"); if (lh) lh.onclick = locationHelp;
+}
+
+/* ---------------------------------------------------------------- line page */
+async function getRoute(rid) {
+  return (state.routeCache[rid] ??= await api(`/api/route/${encodeURIComponent(rid)}`));
+}
+function nearestIdx(stops, loc) {
+  let bi = 0, bd = Infinity;
+  stops.forEach((s, i) => { const d = distM(loc, [s.lat, s.lon]); if (d < bd) { bd = d; bi = i; } });
+  return bi;
+}
+function animateDraw(pl) {
+  const el = pl.getElement && pl.getElement();
+  if (!el || !el.getTotalLength) return;
+  const len = el.getTotalLength();
+  el.style.strokeDasharray = `${len}`;
+  el.style.strokeDashoffset = `${len}`;
+  el.getBoundingClientRect();
+  el.style.transition = "stroke-dashoffset 1s cubic-bezier(.3,.7,.2,1)";
+  el.style.strokeDashoffset = "0";
+  setTimeout(() => { el.style.transition = ""; el.style.strokeDasharray = ""; el.style.strokeDashoffset = ""; }, 1100);
+}
+
+async function viewRoute(v, first) {
+  const det = await getRoute(v.id);
+  if (!det.directions.length) { panel.innerHTML = `<div class="empty">No map for this line.</div>`; return; }
+  // pick direction: the one containing the chosen stop, else first
+  if (v.dir == null || !det.directions.some((x) => x.direction_id === v.dir))
+    v.dir = (det.directions.find((x) => v.stop && x.stops.some((s) => s.stop_id === v.stop)) || det.directions[0]).direction_id;
+  const D = det.directions.find((x) => x.direction_id === v.dir);
+  let k = v.stop ? D.stops.findIndex((s) => s.stop_id === v.stop) : -1;
+  if (k < 0) { k = nearestIdx(D.stops, here()); v.stop = D.stops[k]?.stop_id; }
+  const S = D.stops[k];
+  const color = "#" + det.route.color;
+  state.focusRoute = v.id; state.focusDir = v.dir; state.focusTrip = null;
+
+  // ---- map: chosen direction bold from your stop onward, rest faded
+  const key = `${v.id}|${v.dir}|${v.stop}`;
+  if (state.drawnKey !== key) {
+    const redrawOnly = state.drawnKey && state.drawnKey.startsWith(v.id + "|");
+    state.drawnKey = key;
+    selLayer.clearLayers(); stopLayer.clearLayers();
+    for (const o of det.directions) if (o.direction_id !== v.dir && o.shape.length)
+      L.polyline(o.shape, { color, weight: 3, opacity: 0.25, dashArray: "4 8", interactive: false }).addTo(selLayer);
+    let j = 0;
+    if (S && D.shape.length) {
+      let bd = Infinity;
+      D.shape.forEach((p, i) => { const dd = distM(p, [S.lat, S.lon]); if (dd < bd) { bd = dd; j = i; } });
+    }
+    const before = D.shape.slice(0, j + 1), after = D.shape.slice(j);
+    if (before.length > 1) L.polyline(before, { color, weight: 5, opacity: 0.3, interactive: false }).addTo(selLayer);
+    let main = null;
+    if (after.length > 1) {
+      L.polyline(after, { color: "#fff", weight: 10, opacity: 0.9, interactive: false }).addTo(selLayer);
+      main = L.polyline(after, { color, weight: 6, opacity: 1, interactive: false }).addTo(selLayer);
+      animateDraw(main);
+    }
+    D.stops.forEach((s, i) => {
+      const passed = i < k;
+      L.circleMarker([s.lat, s.lon], { radius: i === k ? 8 : 4, color: passed ? "#b8bec7" : color,
+        weight: i === k ? 4 : 2, fillColor: "#fff", fillOpacity: 1 })
+        .bindTooltip(esc(s.name)).on("click", () => { v.stop = s.stop_id; render({ first: true }); }).addTo(selLayer);
+    });
+    const bounds = L.latLngBounds((main ? after : D.shape).map((p) => L.latLng(p[0], p[1])));
+    if (state.gps && distM(state.gps, [S.lat, S.lon]) < 1500) bounds.extend(state.gps);
+    if (bounds.isValid()) map.flyToBounds(bounds, { padding: [36, 36], duration: redrawOnly ? 0.6 : 0.9, maxZoom: 16 });
+    renderVehicles();
+  }
+
+  const [up, times] = await Promise.all([
+    api(`/api/route/${encodeURIComponent(v.id)}/upcoming?dir=${v.dir}&stop=${encodeURIComponent(v.stop)}`),
+    api(`/api/route/${encodeURIComponent(v.id)}/times?dir=${v.dir}`),
+  ]);
+  if (state.view !== v || state.searching) return;
+  const nLive = state.vehicles.buses.filter((b) => b.route_id === v.id && b.direction_id === v.dir).length;
+  const di = det.directions.indexOf(D);
+  const away = state.gps ? Math.round(distM(state.gps, [S.lat, S.lon])) : null;
+
+  panel.innerHTML = `
+    <div class="hero route-hero" style="--c:${color}">${badge(det.route)}
+      <div><h2>${esc(det.route.long_name)}</h2>
+      <div class="meta">${det.route.type === "metro" ? "Metro · positions from the timetable" :
+        `${nLive} bus${nLive === 1 ? "" : "es"} live in this direction`}</div></div></div>
+    ${det.directions.length > 1 ? `<div class="seg" style="--n:${det.directions.length};--k:${di}"><span class="pill"></span>
+      ${det.directions.map((x, i) => `<button class="press ${i === di ? "on" : ""}" data-d="${x.direction_id}">→ ${esc(x.label)}</button>`).join("")}</div>` : ""}
+    <div class="section-title">Upcoming at ${esc(S?.name)}${away != null ? ` · ${away < 1000 ? away + " m" : (away / 1000).toFixed(1) + " km"}` : ""}</div>
+    <div class="up-list">${up.departures.length ? up.departures.map((x, i) => {
+      const range = x.source === "model" && x.eta_high - x.eta_low >= 60
+        ? `<span class="range-inline">likely ${Math.max(0, minsTo(x.eta_low))}–${Math.max(0, minsTo(x.eta_high))} min</span>` : "";
+      const sa = x.vehicle && x.vehicle.stops_away != null
+        ? (x.vehicle.stops_away === 0 ? "arriving" : `${x.vehicle.stops_away} stop${x.vehicle.stops_away > 1 ? "s" : ""} away`) : "";
+      return `<div class="up press ${isRT(x) ? "is-live" : ""}" data-i="${i}">
+        <div class="up-time">${bigTime(x)}</div>
+        <div class="up-mid">
+          <div class="up-line1">${sourceChip(x)}${delayTag(x)}</div>
+          <div class="up-line2">${[
+            (minsTo(x.eta) < 60 ? clock(x.eta) : "") + (isRT(x) && Math.abs(x.eta - x.sched) >= 60 ? ` <s>${clock(x.sched)}</s>` : ""),
+            sa, range].filter((s) => s.trim()).join(" · ")}</div>
+        </div>
+        <div class="up-end">${x.vehicle ? occ(x.vehicle.occupancy) : ""}
+          <svg class="chev" viewBox="0 0 24 24" width="16" height="16"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></div>
+      </div>`;
+    }).join("") : `<div class="empty small">No more departures here in the next 4 hours.</div>`}</div>
+    <div class="section-title">Stops <span class="muted">· tap one to see buses there</span></div>
+    <div class="line" style="--c:${color}">${D.stops.map((s, i) => {
+      const t = times[s.stop_id];
+      const tt = t ? (minsTo(t.eta) >= 60 ? clock(t.eta) : `${Math.max(0, minsTo(t.eta))} min`) : "—";
+      return `<div class="ls press ${i < k ? "passed" : ""} ${i === k ? "mine" : ""}" data-s="${esc(s.stop_id)}"><div class="rail"></div>
+        <div class="name">${esc(s.name)}${i === k ? ' <span class="you">your stop</span>' : ""}</div>
+        <div class="t" style="color:${t && isRT(t) ? "var(--ok)" : "inherit"}">${tt}${t ? `<small>${isRT(t) ? "live" : "sched."}</small>` : ""}</div></div>`;
+    }).join("")}</div>`;
+
+  panel.querySelectorAll(".seg button").forEach((b, i) => (b.onclick = () => {
+    if (+b.dataset.d === v.dir) return;
+    const seg = b.parentElement;
+    seg.style.setProperty("--k", i);
+    seg.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+    setTimeout(() => {   // let the pill slide, then swap content
+      v.dir = +b.dataset.d;
+      const nd = det.directions.find((x) => x.direction_id === v.dir);
+      v.stop = nd.stops[nearestIdx(nd.stops, state.gps || [S.lat, S.lon])]?.stop_id;
+      render({ first: true });
+    }, 180);
+  }));
+  panel.querySelectorAll(".up").forEach((el) => (el.onclick = () =>
+    go({ type: "trip", id: up.departures[+el.dataset.i].trip_id })));
+  panel.querySelectorAll(".ls").forEach((el) => (el.onclick = () => {
+    if (el.dataset.s === v.stop) return;
+    v.stop = el.dataset.s;
+    panel.scrollTo({ top: 0, behavior: "smooth" });
+    render({ first: true });
+  }));
+}
+
+/* ---------------------------------------------------------------- stop page */
 async function viewStop(id, first) {
   const d = await api(`/api/stop/${encodeURIComponent(id)}`);
-  if (state.view.type !== "stop") return;
-  state.focusRoute = state.focusTrip = null;
+  if (state.view.type !== "stop" || state.searching) return;
+  state.focusRoute = state.focusDir = state.focusTrip = null;
   if (first) {
-    selLayer.clearLayers();
-    L.circleMarker([d.stop.lat, d.stop.lon], { radius: 9, color: "#1283C6", weight: 4, fillColor: "#fff", fillOpacity: 1 })
-      .addTo(selLayer);
-    map.setView([d.stop.lat, d.stop.lon], Math.max(map.getZoom(), 16));
+    selLayer.clearLayers(); state.drawnKey = null;
+    L.circleMarker([d.stop.lat, d.stop.lon], { radius: 9, color: "#1283C6", weight: 4, fillColor: "#fff", fillOpacity: 1 }).addTo(selLayer);
+    map.flyTo([d.stop.lat, d.stop.lon], Math.max(map.getZoom(), 16), { duration: 0.7 });
+    renderVehicles();
   }
   const deps = d.departures;
   panel.innerHTML = `<div class="hero">
       <h2>${esc(d.stop.name)}</h2>
       <div class="meta">Stop ${esc(d.stop.code)}${d.stop.wheelchair ? " · ♿ accessible" : ""}</div>
-      <div class="chips">${d.routes.map((r) => `<span data-r="${esc(r.route_id)}">${badge(r, true)}</span>`).join("")}</div>
+      <div class="chips">${d.routes.map((r) => `<span class="press" data-r="${esc(r.route_id)}">${badge(r, true)}</span>`).join("")}</div>
     </div>
-    <div class="section-title">Next departures</div>` +
-    (deps.length ? deps.map((x, i) => depRow(x, i)).join("") : `<div class="empty">No departures in the next 2 hours.</div>`);
-  panel.querySelectorAll("[data-r]").forEach((el) =>
-    (el.onclick = () => go({ type: "route", id: el.dataset.r, dir: null })));
-  panel.querySelectorAll(".dep").forEach((el) =>
-    (el.onclick = () => go({ type: "trip", id: deps[+el.dataset.i].trip_id })));
-}
-function depRow(x, i) {
-  const range = x.source === "model" && x.eta_low && x.eta_high && x.eta_high - x.eta_low >= 60
-    ? `<div class="range">likely ${Math.max(0, minsTo(x.eta_low))}–${Math.max(0, minsTo(x.eta_high))} min</div>` : "";
-  const away = x.vehicle && x.vehicle.stops_away != null
-    ? `<span>${x.vehicle.stops_away === 0 ? "arriving" : `${x.vehicle.stops_away} stop${x.vehicle.stops_away > 1 ? "s" : ""} away`}</span>` : "";
-  return `<div class="dep" data-i="${i}">
-    ${badge(x.route)}
-    <div><div class="headsign">${esc(x.headsign)}</div>
-      <div class="detail">${delayTag(x)}<span>${clock(x.sched)} sched.</span>${away}${x.vehicle ? occ(x.vehicle.occupancy) : ""}</div></div>
-    <div class="times">${bigTime(x)}${range}</div></div>`;
+    <div class="section-title">Next departures</div>
+    <div class="up-list">${deps.length ? deps.map((x, i) => `<div class="dep press" data-i="${i}">
+      ${badge(x.route)}
+      <div><div class="headsign">→ ${esc(x.headsign)}</div>
+        <div class="detail">${sourceChip(x)}${delayTag(x)}${x.vehicle ? occ(x.vehicle.occupancy) : ""}</div></div>
+      <div class="times">${bigTime(x)}</div></div>`).join("") : `<div class="empty small">No departures in the next 2 hours.</div>`}</div>`;
+  panel.querySelectorAll("[data-r]").forEach((el) => (el.onclick = () =>
+    go({ type: "route", id: el.dataset.r, dir: null, stop: d.stop.stop_id })));
+  panel.querySelectorAll(".dep").forEach((el) => (el.onclick = () => go({ type: "trip", id: deps[+el.dataset.i].trip_id })));
 }
 
-async function viewRoute(rid, dir, first) {
-  let det = state.routeCache[rid];
-  if (!det) det = state.routeCache[rid] = await api(`/api/route/${encodeURIComponent(rid)}`);
-  if (!det.directions.length) { panel.innerHTML = `<div class="empty">No pattern for this line.</div>`; return; }
-  if (dir == null) { dir = det.directions[0].direction_id; state.view.dir = dir; }
-  const D = det.directions.find((x) => x.direction_id === dir) || det.directions[0];
-  state.focusRoute = rid; state.focusTrip = null;
-  const color = "#" + det.route.color;
-  if (first) {
-    selLayer.clearLayers(); stopLayer.clearLayers();
-    const pl = L.polyline(D.shape, { color, weight: 6, opacity: 0.9 }).addTo(selLayer);
-    D.stops.forEach((s) => L.circleMarker([s.lat, s.lon], { radius: 4, color, weight: 2, fillColor: "#fff", fillOpacity: 1 })
-      .bindTooltip(esc(s.name)).on("click", () => go({ type: "stop", id: s.stop_id })).addTo(selLayer));
-    if (D.shape.length) map.fitBounds(pl.getBounds(), { padding: [30, 30] });
-    renderVehicles();
-  }
-  const times = await api(`/api/route/${encodeURIComponent(rid)}/times?dir=${D.direction_id}`);
-  if (state.view.type !== "route") return;
-  const nLive = state.vehicles.buses.filter((b) => b.route_id === rid && b.direction_id === D.direction_id).length;
-  panel.innerHTML = `<div class="hero" style="display:flex;gap:12px;align-items:center">${badge(det.route)}
-      <div><h2 style="margin:0">${esc(det.route.long_name)}</h2>
-      <div class="meta">${det.route.type === "metro" ? "Metro · positions estimated from timetable" :
-        `${nLive} bus${nLive === 1 ? "" : "es"} live in this direction`}</div></div></div>
-    <div class="seg">${det.directions.map((x) => `<button data-d="${x.direction_id}" class="${x.direction_id === D.direction_id ? "on" : ""}">→ ${esc(x.label)}</button>`).join("")}</div>
-    <div class="line" style="--c:${color}">${D.stops.map((s, i) => {
-      const t = times[s.stop_id];
-      const tt = t ? (minsTo(t.eta) >= 60 ? clock(t.eta) : `${Math.max(0, minsTo(t.eta))} min`) : "—";
-      return `<div class="ls" data-s="${esc(s.stop_id)}"><div class="rail"></div><div class="name">${esc(s.name)}</div>
-        <div class="t" style="color:${t && isRT(t) ? "var(--ok)" : "inherit"}">${tt}${t ? `<small>${isRT(t) ? "live" : "sched."}</small>` : ""}</div></div>`;
-    }).join("")}</div>`;
-  panel.querySelectorAll("[data-d]").forEach((b) => (b.onclick = () => {
-    state.view.dir = +b.dataset.d; render(true);
-  }));
-  panel.querySelectorAll("[data-s]").forEach((el) => (el.onclick = () => go({ type: "stop", id: el.dataset.s })));
-}
-
+/* ---------------------------------------------------------------- trip page */
 async function viewTrip(id, first) {
   const d = await api(`/api/trip/${encodeURIComponent(id)}`);
-  if (state.view.type !== "trip") return;
-  state.focusTrip = id; state.focusRoute = d.route.route_id;
+  if (state.view.type !== "trip" || state.searching) return;
+  state.focusTrip = id; state.focusRoute = d.route.route_id; state.focusDir = null;
   const color = "#" + d.route.color;
   if (first) {
-    selLayer.clearLayers(); stopLayer.clearLayers();
+    selLayer.clearLayers(); stopLayer.clearLayers(); state.drawnKey = null;
     const pl = L.polyline(d.shape, { color, weight: 6, opacity: 0.9 }).addTo(selLayer);
-    d.stops.forEach((s) => L.circleMarker([s.lat, s.lon], { radius: 4, color, weight: 2, fillColor: s.passed ? "#ddd" : "#fff", fillOpacity: 1 })
-      .bindTooltip(esc(s.name)).on("click", () => go({ type: "stop", id: s.stop_id })).addTo(selLayer));
-    if (d.vehicle) map.setView([d.vehicle.lat, d.vehicle.lon], 15);
-    else if (d.shape.length) map.fitBounds(pl.getBounds(), { padding: [30, 30] });
+    d.stops.forEach((s) => L.circleMarker([s.lat, s.lon], { radius: 4, color: s.passed ? "#b8bec7" : color, weight: 2, fillColor: "#fff", fillOpacity: 1 })
+      .bindTooltip(esc(s.name)).addTo(selLayer));
+    if (d.vehicle) map.flyTo([d.vehicle.lat, d.vehicle.lon], 15, { duration: 0.8 });
+    else if (d.shape.length) map.flyToBounds(pl.getBounds(), { padding: [30, 30], duration: 0.8 });
     renderVehicles();
   }
   const v = d.vehicle;
   const firstUpcoming = d.stops.findIndex((s) => !s.passed);
-  const status = v ? `${delayTag({ source: "model", delay_min: v.delay })} <span>vehicle ${esc(v.id)} · updated ${v.age}s ago</span> ${occ(v.occupancy)}`
-    : `<span class="tag sched">No live vehicle — timetable</span>`;
-  panel.innerHTML = `<div class="hero" style="display:flex;gap:12px;align-items:center">${badge(d.route)}
-      <div><h2 style="margin:0">→ ${esc(d.headsign)}</h2><div class="meta" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:4px">${status}</div></div></div>
+  const status = v ? `${delayTag({ source: "model", delay_min: v.delay })}<span class="src live">${RT_ICON}Live GPS · ${v.age}s ago</span>${occ(v.occupancy)}`
+    : `<span class="src sched">Schedule · no live bus yet</span>`;
+  panel.innerHTML = `<div class="hero route-hero" style="--c:${color}">${badge(d.route)}
+      <div><h2>→ ${esc(d.headsign)}</h2><div class="meta row">${status}</div></div></div>
     <div class="line" style="--c:${color}">${d.stops.map((s, i) => {
-      const live = s.source === "model" || s.source === "stm";
-      const range = s.source === "model" && s.eta_high - s.eta_low >= 90 ? `<small>${clock(s.eta_low)}–${clock(s.eta_high)}</small>` : `<small>${live ? "predicted" : "sched."}</small>`;
+      const live = isRT(s);
+      const sub = s.passed ? "passed" : s.source === "model" && s.eta_high - s.eta_low >= 90 ? `${clock(s.eta_low)}–${clock(s.eta_high)}` : live ? "predicted" : "sched.";
       return `<div class="ls ${s.passed ? "passed" : ""}" data-s="${esc(s.stop_id)}">
         ${v && i === firstUpcoming && firstUpcoming > 0 ? `<div class="bus-here" style="top:0">🚌</div>` : ""}
         <div class="rail"></div><div class="name">${esc(s.name)}</div>
-        <div class="t" style="color:${live && !s.passed ? "var(--ok)" : "inherit"}">${s.passed ? clock(s.sched) : clock(s.eta)}${s.passed ? "<small>passed</small>" : range}</div></div>`;
+        <div class="t" style="color:${live && !s.passed ? "var(--ok)" : "inherit"}">${clock(s.passed ? s.sched : s.eta)}<small>${sub}</small></div></div>`;
     }).join("")}</div>
-    <p class="hint">Predicted times come from the delay model trained on your recorded STM vehicle positions. The range covers 80% of outcomes.</p>`;
-  panel.querySelectorAll("[data-s]").forEach((el) => (el.onclick = () => go({ type: "stop", id: el.dataset.s })));
-  const up = panel.querySelector(".ls:not(.passed)");
-  if (first && up && firstUpcoming > 2) up.scrollIntoView({ block: "center" });
+    <p class="hint">Live predictions come from a delay model trained on recorded STM GPS data. The range covers 80% of outcomes.</p>`;
+  const upEl = panel.querySelector(".ls:not(.passed)");
+  if (first && upEl && firstUpcoming > 2) setTimeout(() => upEl.scrollIntoView({ block: "center", behavior: "smooth" }), 250);
 }
 
-async function viewLines() {
-  state.focusRoute = state.focusTrip = null;
-  selLayer.clearLayers();
-  const rs = await api("/api/routes");
-  const sect = (t, list) => list.length ? `<div class="section-title">${t}</div>` + list.map((r) =>
-    `<div class="route-row" data-r="${esc(r.route_id)}">${badge(r)}<div><div class="name">${esc(r.long_name)}</div></div></div>`).join("") : "";
-  panel.innerHTML = sect("Metro", rs.filter((r) => r.type === "metro")) +
-    sect("Bus — day", rs.filter((r) => r.type === "bus" && !r.night)) +
-    sect("Bus — night", rs.filter((r) => r.type === "bus" && r.night));
-  panel.querySelectorAll("[data-r]").forEach((el) => (el.onclick = () => go({ type: "route", id: el.dataset.r, dir: null })));
+/* ---------------------------------------------------------------- search any line or stop */
+let searchTimer, allRoutes = null;
+const q = $("#q");
+function openSearch() {
+  if (state.searching) return;
+  state.searching = true;
+  document.body.classList.add("searching");
+  showSearch(q.value.trim());
 }
-
-/* ---------------------------------------------------------------- search */
-let searchTimer;
-$("#q").addEventListener("input", (e) => {
-  clearTimeout(searchTimer);
-  const q = e.target.value.trim();
-  if (!q) { render(true); return; }
-  searchTimer = setTimeout(async () => {
-    const d = await api(`/api/search?q=${encodeURIComponent(q)}`);
-    if ($("#q").value.trim() !== q) return;
+function closeSearch(rerender = true) {
+  if (!state.searching) return;
+  state.searching = false;
+  document.body.classList.remove("searching");
+  q.value = "";
+  q.blur();
+  if (rerender) render({ first: true });
+}
+async function showSearch(text) {
+  if (!text) {
+    allRoutes ??= await api("/api/routes");
+    const grid = (list) => `<div class="browse">${list.map((r) =>
+      `<span class="press" data-r="${esc(r.route_id)}" title="${esc(r.long_name)}">${badge(r)}</span>`).join("")}</div>`;
+    panel.innerHTML = `<div class="section-title">Metro</div>
+      <div class="metro-list">${allRoutes.filter((r) => r.type === "metro").map((r) =>
+        `<div class="route-row press" data-r="${esc(r.route_id)}">${badge(r)}<div class="name">${esc(r.long_name)}</div></div>`).join("")}</div>
+      <div class="section-title">Bus lines</div>${grid(allRoutes.filter((r) => r.type === "bus" && !r.night))}
+      <div class="section-title">Night buses</div>${grid(allRoutes.filter((r) => r.type === "bus" && r.night))}`;
+  } else {
+    const d = await api(`/api/search?q=${encodeURIComponent(text)}`);
+    if (q.value.trim() !== text) return;
     panel.innerHTML =
       (d.routes.length ? `<div class="section-title">Lines</div>` + d.routes.map((r) =>
-        `<div class="route-row" data-r="${esc(r.route_id)}">${badge(r)}<div class="name">${esc(r.long_name)}</div></div>`).join("") : "") +
+        `<div class="route-row press" data-r="${esc(r.route_id)}">${badge(r)}<div class="name">${esc(r.long_name)}</div></div>`).join("") : "") +
       (d.stops.length ? `<div class="section-title">Stops</div>` + d.stops.map((s) =>
-        `<div class="route-row" data-s="${esc(s.stop_id)}"><span class="badge" style="background:#e6e8ec;color:#16181d;font-size:11px">${esc(s.code)}</span>
+        `<div class="route-row press" data-s="${esc(s.stop_id)}"><span class="badge code">${esc(s.code)}</span>
          <div><div class="name">${esc(s.name)}</div><div class="sub">${s.routes.slice(0, 12).map(esc).join(" · ")}</div></div></div>`).join("") : "") ||
-      `<div class="empty">Nothing matches “${esc(q)}”.</div>`;
-    panel.querySelectorAll("[data-r]").forEach((el) => (el.onclick = () => go({ type: "route", id: el.dataset.r, dir: null })));
-    panel.querySelectorAll("[data-s]").forEach((el) => (el.onclick = () => go({ type: "stop", id: el.dataset.s })));
-  }, 220);
+      `<div class="empty">Nothing matches “${esc(text)}”.</div>`;
+  }
+  animateIn(null);
+  panel.querySelectorAll("[data-r]").forEach((el) => (el.onclick = () => go({ type: "route", id: el.dataset.r, dir: null, stop: null })));
+  panel.querySelectorAll("[data-s]").forEach((el) => (el.onclick = () => go({ type: "stop", id: el.dataset.s })));
+}
+q.addEventListener("focus", openSearch);
+q.addEventListener("input", () => {
+  if (!state.searching) { state.searching = true; document.body.classList.add("searching"); }
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => showSearch(q.value.trim()), 160);
 });
-$("#q").addEventListener("keydown", (e) => { if (e.key === "Escape") { e.target.value = ""; render(true); } });
+q.addEventListener("keydown", (e) => { if (e.key === "Escape") closeSearch(); });
+$("#cancel").onclick = () => closeSearch();
 
-/* ---------------------------------------------------------------- vehicles */
+/* ---------------------------------------------------------------- vehicles on the map */
 async function loadVehicles() {
-  try {
-    state.vehicles = await api("/api/vehicles");
-    renderVehicles();
-  } catch (e) { console.warn(e); }
+  try { state.vehicles = await api("/api/vehicles"); renderVehicles(); } catch (e) { console.warn(e); }
 }
 function renderVehicles() {
   const { buses, metro, routes } = state.vehicles;
-  const zoom = map.getZoom();
-  const small = zoom < 14;
+  const small = map.getZoom() < 14;
   const seen = new Set();
-  const all = [...buses, ...metro];
-  for (const v of all) {
+  for (const v of [...buses, ...metro]) {
     const r = routes[v.route_id] || { color: "009EE0", text_color: "FFFFFF", short_name: v.route_id };
-    const focus = state.focusRoute;
     const isSel = state.focusTrip ? v.trip_id === state.focusTrip : false;
-    const dim = focus && v.route_id !== focus;
-    if (dim && small) continue;
-    const sm = (small || dim) && !isSel;
+    const off = state.focusRoute && (v.route_id !== state.focusRoute ||
+      (state.focusDir != null && v.direction_id !== state.focusDir));
+    if (off && small) continue;
+    const sm = (small || off) && !isSel;
     const ring = v.kind === "metro" ? "#ffffff" : ringColor(v.delay);
-    const key = [sm, dim, isSel, ring, v.bearing].join("|");
+    const key = [sm, off, isSel, ring, v.bearing].join("|");
     seen.add(v.id);
     let m = vehMarkers.get(v.id);
     if (!m) {
-      m = L.marker([v.lat, v.lon], { zIndexOffset: v.kind === "metro" ? 500 : 0 })
-        .on("click", () => go({ type: "trip", id: v.trip_id }));
+      m = L.marker([v.lat, v.lon]).on("click", () => go({ type: "trip", id: v.trip_id }));
       m.addTo(vehLayer);
       vehMarkers.set(v.id, m);
-    } else {
-      m.setLatLng([v.lat, v.lon]);
-    }
+    } else m.setLatLng([v.lat, v.lon]);
     if (m._key !== key) {
       m._key = key;
       const size = sm ? 12 : 30;
-      m.setIcon(L.divIcon({
-        className: "vicon", iconSize: [size, size], iconAnchor: [size / 2, size / 2],
-        html: `<div class="veh ${sm ? "small" : ""} ${dim ? "dim" : ""} ${isSel ? "sel" : ""} ${v.kind}"
+      m.setIcon(L.divIcon({ className: "vicon", iconSize: [size, size], iconAnchor: [size / 2, size / 2],
+        html: `<div class="veh ${sm ? "small" : ""} ${off ? "dim" : ""} ${isSel ? "sel" : ""} ${v.kind}"
           style="--c:#${r.color};--tc:#${r.text_color};--ring:${ring};--rot:${v.bearing ?? 0}deg">
-          ${v.bearing != null && v.kind === "bus" ? '<div class="arrow"></div>' : ""}<div class="b">${esc(r.short_name)}</div></div>`,
-      }));
-      m.setZIndexOffset(isSel ? 1000 : v.kind === "metro" ? 500 : 0);
+          ${v.bearing != null && v.kind === "bus" ? '<div class="arrow"></div>' : ""}<div class="b">${esc(r.short_name)}</div></div>` }));
+      m.setZIndexOffset(isSel ? 1000 : off ? -100 : v.kind === "metro" ? 500 : 0);
     }
-    const tip = v.kind === "metro"
-      ? `Metro ${esc(r.short_name)} → ${esc(v.headsign)} <br><small>timetable position</small>`
+    const tip = v.kind === "metro" ? `Metro ${esc(r.short_name)} → ${esc(v.headsign)}<br><small>timetable position</small>`
       : `Bus ${esc(r.short_name)} · ${v.delay == null ? "no delay data" : v.delay >= 1.5 ? `${Math.round(v.delay)} min late` : v.delay <= -1 ? `${Math.round(-v.delay)} min early` : "on time"}`;
     if (m._tip !== tip) { m._tip = tip; m.unbindTooltip().bindTooltip(tip, { className: "vt", direction: "top", offset: [0, -12] }); }
   }
-  for (const [id, m] of vehMarkers) {
-    if (!seen.has(id)) { vehLayer.removeLayer(m); vehMarkers.delete(id); }
-  }
+  for (const [id, m] of vehMarkers) if (!seen.has(id)) { vehLayer.removeLayer(m); vehMarkers.delete(id); }
 }
 
-/* ---------------------------------------------------------------- status */
+/* ---------------------------------------------------------------- status, key, model info */
 async function loadStatus() {
   const el = $("#status");
   try {
     const s = await api("/api/status");
     state.status = s;
     const live = s.realtime_age != null && s.realtime_age < 120 && !s.realtime_error;
-    if (live && !state.wasLive && !$("#q").value) { render(false); loadVehicles(); }
+    if (live && !state.wasLive) { render(); loadVehicles(); }
     state.wasLive = live;
     if (!live && s.has_key) setTimeout(loadStatus, 3000);
-    el.className = "status " + (live ? "live" : "err");
+    el.className = "status press " + (live ? "live" : "err");
     el.querySelector("span").textContent = !s.has_key ? "Add API key" : live ? `Live · ${s.vehicles} buses` :
       s.realtime_error ? (navigator.onLine ? "Feed error" : "Offline") : "Connecting…";
-    el.title = s.realtime_error || "Tap for prediction model details";
-  } catch { el.className = "status err"; el.querySelector("span").textContent = "Offline"; }
+  } catch { el.className = "status press err"; el.querySelector("span").textContent = "Offline"; }
 }
-
 function keyDialog(firstRun = false) {
-  $("#about").innerHTML = `<button class="icon-btn close" onclick="this.closest('dialog').close()">✕</button>
+  $("#about").innerHTML = `<button class="icon-btn close press" onclick="this.closest('dialog').close()">✕</button>
     <h3>${firstRun ? "Welcome to DawSTM" : "STM API key"}</h3>
     <p>Live bus positions come straight from the STM's open-data feed, which needs a free personal key.
     It's saved only on this device.</p>
     <p>1. Get a key from the <a href="https://www.stm.info/en/node/529" target="_blank" rel="noopener">STM developer portal</a>
     (sign up → create an application → subscribe to GTFS-realtime).<br>2. Paste it here:</p>
-    <form id="keyform" style="display:flex;gap:8px">
-      <input id="keyin" autocomplete="off" spellcheck="false" placeholder="Paste your STM API key"
-        style="flex:1;padding:10px;border:1px solid var(--line);border-radius:10px;font-size:15px">
-      <button style="border:0;background:var(--accent);color:#fff;border-radius:10px;padding:0 16px;font-weight:700">Save</button>
+    <form id="keyform" class="keyform">
+      <input id="keyin" autocomplete="off" spellcheck="false" placeholder="Paste your STM API key">
+      <button class="press">Save</button>
     </form>
     <p style="font-size:12px">Without a key the app still works with timetables only.</p>`;
   $("#keyin").value = Engine.apiKey();
@@ -396,7 +568,6 @@ function keyDialog(firstRun = false) {
   };
   $("#about").showModal();
 }
-
 $("#status").onclick = () => {
   const s = state.status || {};
   if (!s.has_key) return keyDialog();
@@ -404,68 +575,36 @@ $("#status").onclick = () => {
   const rows = m ? [m.overall, ...m.by_horizon].map((b) => {
     const best = Math.min(b.mae_schedule, b.mae_persistence, b.mae_model);
     const td = (x) => `<td class="${x === best ? "best" : ""}">${x.toFixed(2)}</td>`;
-    return `<tr><td>${b.bucket}</td>${td(b.mae_schedule)}${td(b.mae_persistence)}${td(b.mae_model)}<td>${Math.round(b.coverage_80 * 100)}%</td><td>${b.n.toLocaleString()}</td></tr>`;
+    return `<tr><td>${b.bucket}</td>${td(b.mae_schedule)}${td(b.mae_persistence)}${td(b.mae_model)}<td>${Math.round(b.coverage_80 * 100)}%</td></tr>`;
   }).join("") : "";
-  $("#about").innerHTML = `<button class="icon-btn close" onclick="this.closest('dialog').close()">✕</button>
+  $("#about").innerHTML = `<button class="icon-btn close press" onclick="this.closest('dialog').close()">✕</button>
     <h3>How predictions work</h3>
-    <p>Everything runs on this phone. Live bus positions come from the STM feed every 20 s while the app is open. Each bus is matched to its trip,
-    which tells us how late it is right now. A neural network trained on your recorded positions
-    (${m ? m.days : "?"} days, ${m ? m.train_pairs.toLocaleString() : "?"} examples) predicts how that delay will change by
-    the time the bus reaches your stop, with a 10–90% range.</p>
-    <p>Metro trains have no live feed, so they're placed on the map using the timetable.</p>
-    ${m ? `<table><tr><th>Look-ahead</th><th>Timetable</th><th>Delay holds</th><th>Model</th><th>Range hit</th><th>n</th></tr>${rows}</table>
-    <p style="font-size:12px">Mean absolute error in minutes on the held-out final days.
-    "Delay holds" assumes the bus stays exactly as late as it is now. "Range hit" is how often the real time fell inside the predicted range (target 80%).</p>`
-    : "<p><b>No trained model found.</b> Run <code>python train_model.py</code>; until then the app assumes the delay holds.</p>"}
+    <p>Everything runs on this phone. Live bus positions come from the STM feed every 20 s while the app is open.
+    Each bus is matched to its trip to see how late it is now, and a neural network trained on
+    ${m ? m.days : "?"} days of recorded positions predicts how that delay changes by the time it reaches your stop.</p>
+    <p>Metro has no live feed, so trains are placed using the timetable.</p>
+    ${m ? `<table><tr><th>Look-ahead</th><th>Timetable</th><th>Delay holds</th><th>Model</th><th>Range hit</th></tr>${rows}</table>
+    <p style="font-size:12px">Average error in minutes on days the model never trained on. "Range hit" is how often the real arrival fell inside the predicted range (target 80%).</p>` : ""}
     <p style="font-size:12px">Feed: ${s.realtime_error ? esc(s.realtime_error) : `${s.vehicles ?? 0} vehicles, ${s.realtime_age ?? "?"}s old`}
-    · Timetable built ${esc(s.data_built)}, valid until ${esc(s.feed_end)}.</p>
-    <p><button id="chg-key" style="border:1px solid var(--line);background:#fff;border-radius:10px;padding:8px 12px">Change API key</button></p>`;
+    · Timetable valid until ${esc(s.feed_end)}.</p>
+    <p><button id="chg-key" class="ghost press">Change API key</button></p>`;
   $("#chg-key").onclick = () => keyDialog();
   $("#about").showModal();
 };
 
-/* ---------------------------------------------------------------- location */
-function setLoc(lat, lon, recenter = true) {
-  state.loc = [lat, lon];
-  if (!meMarker) {
-    meMarker = L.marker([lat, lon], { draggable: true, zIndexOffset: 2000,
-      icon: L.divIcon({ className: "", html: '<div class="me"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }) })
-      .addTo(map).bindTooltip("You (drag me)");
-    meMarker.on("dragend", () => { const p = meMarker.getLatLng(); setLoc(p.lat, p.lng, false); });
-  } else meMarker.setLatLng([lat, lon]);
-  if (recenter) map.setView([lat, lon], 16);
-  state.stack = [];
-  go({ type: "home" }, false);
-}
-$("#locate").onclick = () => locate(true);
-function locate(userAsked = false) {
-  if (!navigator.geolocation) return setLoc(...DEFAULT_LOC);
-  navigator.geolocation.getCurrentPosition(
-    (p) => {
-      const { latitude: la, longitude: lo } = p.coords;
-      const inMtl = la > 45.3 && la < 45.75 && lo > -74.1 && lo < -73.4;
-      if (inMtl) setLoc(la, lo);
-      else if (userAsked) alert("You seem to be outside Montréal — showing downtown instead.");
-      if (!inMtl && !state.loc) setLoc(...DEFAULT_LOC);
-    },
-    () => { if (!state.loc) setLoc(...DEFAULT_LOC); },
-    { timeout: 5000, maximumAge: 60000 });
-}
-
 /* ---------------------------------------------------------------- boot */
 (async () => {
-  panel.innerHTML = `<div class="empty">Loading timetable…</div>`;
-  try {
-    await Engine.load();
-  } catch (e) {
+  panel.innerHTML = `<div class="finding"><div class="radar"></div>Loading timetable…</div>`;
+  try { await Engine.load(); } catch (e) {
     panel.innerHTML = `<div class="empty">Couldn't load the timetable.<br><small>${esc(e.message)}</small><br><br>Check your connection and reopen the app.</div>`;
     return;
   }
-  locate();
-  setTimeout(() => { if (!state.loc) setLoc(...DEFAULT_LOC); }, 5500);
+  state.view = { type: "home" };
+  startGPS();
+  render({ first: true });
   loadVehicles(); loadStatus();
   if (!Engine.apiKey()) keyDialog(true);
   setInterval(loadVehicles, 12000);
   setInterval(loadStatus, 20000);
-  setInterval(() => { if (!$("#q").value && document.visibilityState === "visible") render(false); }, 20000);
+  setInterval(() => { if (document.visibilityState === "visible") render(); }, 20000);
 })();
