@@ -19,11 +19,39 @@ document.addEventListener("touchstart", () => {}, { passive: true });
 
 /* ---------------------------------------------------------------- map */
 const map = L.map("map", { zoomControl: false, zoomSnap: 0.25 }).setView(DEFAULT_LOC, 13);
-L.control.zoom({ position: "topright" }).addTo(map);
-L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Data: STM',
-  maxZoom: 19,
-}).addTo(map);
+map.attributionControl.setPrefix(false);
+const DATA_CREDIT = "Data: STM, exo, REM";
+// clean vector basemap (OpenFreeMap Positron, no key needed); muted raster tiles if WebGL is unavailable
+(function baseMap() {
+  const gl = (() => { try { return !!document.createElement("canvas").getContext("webgl"); } catch { return false; } })();
+  if (gl && window.maplibregl && L.maplibreGL) {
+    const base = L.maplibreGL({ style: "https://tiles.openfreemap.org/styles/positron", interactive: false,
+      attribution: `<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank">OSM</a> · ${DATA_CREDIT}` }).addTo(map);
+    const ml = base.getMaplibreMap();
+    ml.on("load", () => {   // even quieter: no shops/POIs or house numbers
+      for (const l of ml.getStyle().layers)
+        if (/poi|housenumber|aerialway/.test(l.id)) ml.setLayoutProperty(l.id, "visibility", "none");
+    });
+  } else {
+    document.body.classList.add("raster");
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19,
+      attribution: `© <a href="https://www.openstreetmap.org/copyright">OSM</a> · ${DATA_CREDIT}` }).addTo(map);
+  }
+})();
+// every line, faint, under everything else
+map.createPane("net").style.zIndex = 350;
+const netRenderer = L.canvas({ pane: "net", padding: 0.4 });
+const netLayer = L.layerGroup().addTo(map);
+async function drawNetwork() {
+  const lines = (await api("/api/network")).filter((l) => l.shape.length > 1 && !l.night);
+  lines.sort((a, b) => (a.type === "bus" ? 0 : 1) - (b.type === "bus" ? 0 : 1));   // rail on top
+  for (const l of lines) {
+    const bus = l.type === "bus";
+    L.polyline(l.shape, { renderer: netRenderer, interactive: false, lineCap: "round", lineJoin: "round",
+      color: bus ? "#1283C6" : "#" + l.color, weight: bus ? 1.6 : 3, opacity: bus ? 0.16 : 0.5 }).addTo(netLayer);
+  }
+}
+const setNetFade = (on) => map.getPane("net").classList.toggle("faded", on);
 const selLayer = L.layerGroup().addTo(map);
 const stopLayer = L.layerGroup().addTo(map);
 const vehLayer = L.layerGroup().addTo(map);
@@ -32,13 +60,25 @@ let meMarker = null, accCircle = null;
 
 map.getContainer().classList.add("anim");
 map.on("zoomstart", () => map.getContainer().classList.remove("anim"));
-map.on("zoomend", () => { renderVehicles(); setTimeout(() => map.getContainer().classList.add("anim"), 60); });
+map.on("zoomend", () => { renderVehicles(); showStops(); setTimeout(() => map.getContainer().classList.add("anim"), 60); });
+// individual stops only appear once you zoom in close
+function showStops() {
+  if (map.getZoom() >= 16.5) { if (!map.hasLayer(stopLayer)) stopLayer.addTo(map); }
+  else if (map.hasLayer(stopLayer)) map.removeLayer(stopLayer);
+}
 
 /* ---------------------------------------------------------------- helpers */
+const isRail = (r) => r && r.type !== "bus";
+const KIND_LABEL = { metro: "Metro", rem: "REM", train: "exo train", bus: "Bus" };
 function badge(r, sm = false) {
   if (!r) return "";
-  return `<span class="badge ${r.type === "metro" ? "metro" : ""} ${sm ? "sm" : ""}"
+  return `<span class="badge ${isRail(r) ? r.type : ""} ${sm ? "sm" : ""}"
     style="background:#${r.color};color:#${r.text_color}">${esc(r.short_name)}</span>`;
+}
+// the list's line label: a big plain number for buses, a coloured mark for rail lines
+function lineMark(r) {
+  return isRail(r) ? `<span class="lm rail ${r.type}" style="--c:#${r.color};--tc:#${r.text_color}">${esc(r.short_name)}</span>`
+    : `<span class="lm">${esc(r.short_name)}</span>`;
 }
 const minsTo = (epoch) => Math.round((epoch * 1000 - Date.now()) / 60000);
 const clock = (epoch) => new Date(epoch * 1000).toLocaleTimeString("en-CA",
@@ -116,7 +156,7 @@ function animateIn(dir) {
   clearTimeout(animTimer);
   panel.classList.remove("enter", "enter-fwd", "enter-back", "enter-fade");
   let i = 0;
-  for (const el of panel.querySelectorAll(":scope > *, .line > .ls, .up-list > *, .lc-dir"))
+  for (const el of panel.querySelectorAll(":scope > *, .line > .ls, .up-list > *, .nl > *"))
     el.style.setProperty("--i", Math.min(i++, 14));
   void panel.offsetWidth;  // restart animation
   panel.classList.add("enter", dir === "back" ? "enter-back" : dir === "fwd" ? "enter-fwd" : "enter-fade");
@@ -127,6 +167,8 @@ async function render({ first = false, dir = null } = {}) {
   const v = state.view;
   if (!v || state.searching) return;
   $("#back").hidden = state.stack.length === 0;
+  $("#float").classList.toggle("has-back", state.stack.length > 0);
+  setNetFade(v.type === "route" || v.type === "trip");
   try {
     if (v.type === "home") await viewHome(first);
     else if (v.type === "stop") await viewStop(v.id, first);
@@ -201,9 +243,10 @@ async function viewHome(first) {
 
   stopLayer.clearLayers();
   d.stops.forEach((s) => {
-    L.circleMarker([s.lat, s.lon], { radius: 5, color: "#0B2A4A", weight: 2, fillColor: "#fff", fillOpacity: 1 })
+    L.circleMarker([s.lat, s.lon], { radius: 3.5, color: "#0B2A4A", weight: 1.5, opacity: 0.7, fillColor: "#fff", fillOpacity: 1 })
       .bindTooltip(esc(s.name)).on("click", () => go({ type: "stop", id: s.stop_id })).addTo(stopLayer);
   });
+  showStops();
 
   // merge the two directions of each line into one card
   const lines = new Map();
@@ -213,37 +256,33 @@ async function viewHome(first) {
   }
   for (const l of lines.values()) l.dirs.sort((a, b) => a.direction_id - b.direction_id);
 
-  const banner = state.gpsState === "denied" ? `<div class="banner press" id="loc-help">📍 Location is off, so this shows downtown. <u>Turn it on</u></div>`
-    : state.gpsState === "outside" ? `<div class="banner">📍 You're outside Montréal, so this shows downtown.</div>`
-    : !state.gps ? `<div class="banner">📍 Still looking for GPS… showing downtown for now.</div>` : "";
+  const banner = state.gpsState === "denied" ? `<div class="banner press" id="loc-help">Location is off, so this shows downtown. <u>Turn it on</u></div>`
+    : state.gpsState === "outside" ? `<div class="banner">You're outside Montréal, so this shows downtown.</div>`
+    : !state.gps ? `<div class="banner">Still looking for GPS… showing downtown for now.</div>` : "";
 
   if (!lines.size) {
-    panel.innerHTML = banner + `<div class="empty">No departures within 650 m in the next 90 minutes.<br><br>Search any line or stop above.</div>`;
+    panel.innerHTML = banner + `<div class="empty">Nothing leaving nearby in the next 90 minutes.<br><br>Search any line, stop or station above.</div>`;
   } else {
-    panel.innerHTML = banner + `<div class="section-title">Lines near you</div>` + [...lines.values()].map((l) => `
-      <div class="line-card">
-        <div class="lc-head press" data-r="${esc(l.route.route_id)}">${badge(l.route)}
-          <div class="lc-name">${esc(l.route.long_name)}</div>
-          <svg class="chev" viewBox="0 0 24 24" width="18" height="18"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
-        </div>
-        ${l.dirs.map((g) => {
+    // plain list: one row per line, a sub-row per direction, hairlines between lines
+    panel.innerHTML = banner + `<div class="list-title">Nearby</div><div class="nl">` + [...lines.values()].map((l) => `
+      <div class="nl-line">
+        <div class="nl-id">${lineMark(l.route)}</div>
+        <div class="nl-dirs">${l.dirs.map((g) => {
           const [f, ...rest] = g.departures;
-          const nexts = rest.map((x) => (minsTo(x.eta) >= 60 ? clock(x.eta) : `${Math.max(0, minsTo(x.eta))} min`)).join(", ");
-          return `<div class="lc-dir press" data-r="${esc(g.route.route_id)}" data-d="${g.direction_id}" data-s="${esc(g.stop.stop_id)}">
-            <div class="lc-mid"><div class="lc-to">→ ${esc(g.headsign)}</div>
-              <div class="sub">${esc(g.stop.name)} · ${g.distance} m</div></div>
-            <div class="times">${bigTime(f)}<div class="next">${nexts ? `then ${nexts}` : "&nbsp;"}</div></div>
+          const nexts = rest.map((x) => (minsTo(x.eta) >= 60 ? clock(x.eta) : `${Math.max(0, minsTo(x.eta))}`)).join(", ");
+          const then = nexts ? `then ${nexts}${rest.every((x) => minsTo(x.eta) < 60) ? " min" : ""}` : "";
+          const net = l.route.network !== "STM" ? l.route.network : "";
+          return `<div class="nl-dir" data-r="${esc(g.route.route_id)}" data-d="${g.direction_id}" data-s="${esc(g.stop.stop_id)}">
+            <div class="nl-to"><div class="nl-head">${esc(g.headsign)}</div>
+              <div class="nl-then">${[net, then].filter(Boolean).join(" · ")}</div></div>
+            <div class="nl-min">${bigTime(f)}</div>
           </div>`;
-        }).join("")}
-      </div>`).join("") +
-      `<p class="hint">Green times with the signal icon are predicted from live GPS. Grey times are the timetable.</p>`;
+        }).join("")}</div>
+      </div>`).join("") + `</div>` +
+      `<p class="hint"><span class="hint-live">Green</span> times are predicted from live GPS; grey times are the timetable.</p>`;
   }
-  panel.querySelectorAll(".lc-dir").forEach((el) => (el.onclick = () =>
+  panel.querySelectorAll(".nl-dir").forEach((el) => (el.onclick = () =>
     go({ type: "route", id: el.dataset.r, dir: +el.dataset.d, stop: el.dataset.s })));
-  panel.querySelectorAll(".lc-head").forEach((el) => (el.onclick = () => {
-    const row = el.parentElement.querySelector(".lc-dir");
-    go({ type: "route", id: el.dataset.r, dir: row ? +row.dataset.d : null, stop: row ? row.dataset.s : null });
-  }));
   const lh = $("#loc-help"); if (lh) lh.onclick = locationHelp;
 }
 
@@ -326,11 +365,11 @@ async function viewRoute(v, first) {
   panel.innerHTML = `
     <div class="hero route-hero" style="--c:${color}">${badge(det.route)}
       <div><h2>${esc(det.route.long_name)}</h2>
-      <div class="meta">${det.route.type === "metro" ? "Metro · positions from the timetable" :
+      <div class="meta">${isRail(det.route) ? `${KIND_LABEL[det.route.type]} · times and positions from the timetable` :
         `${nLive} bus${nLive === 1 ? "" : "es"} live in this direction`}</div></div></div>
     ${det.directions.length > 1 ? `<div class="seg" style="--n:${det.directions.length};--k:${di}"><span class="pill"></span>
       ${det.directions.map((x, i) => `<button class="press ${i === di ? "on" : ""}" data-d="${x.direction_id}">→ ${esc(x.label)}</button>`).join("")}</div>` : ""}
-    <div class="section-title">Upcoming at ${esc(S?.name)}${away != null ? ` · ${away < 1000 ? away + " m" : (away / 1000).toFixed(1) + " km"}` : ""}</div>
+    <div class="section-title">Upcoming at ${esc(S?.name)}${away != null ? ` <span class="muted">· ${away < 1000 ? away + " m" : (away / 1000).toFixed(1) + " km"}</span>` : ""}</div>
     <div class="up-list">${up.departures.length ? up.departures.map((x, i) => {
       const range = x.source === "model" && x.eta_high - x.eta_low >= 60
         ? `<span class="range-inline">likely ${Math.max(0, minsTo(x.eta_low))}–${Math.max(0, minsTo(x.eta_high))} min</span>` : "";
@@ -463,9 +502,11 @@ async function showSearch(text) {
     allRoutes ??= await api("/api/routes");
     const grid = (list) => `<div class="browse">${list.map((r) =>
       `<span class="press" data-r="${esc(r.route_id)}" title="${esc(r.long_name)}">${badge(r)}</span>`).join("")}</div>`;
-    panel.innerHTML = `<div class="section-title">Metro</div>
-      <div class="metro-list">${allRoutes.filter((r) => r.type === "metro").map((r) =>
-        `<div class="route-row press" data-r="${esc(r.route_id)}">${badge(r)}<div class="name">${esc(r.long_name)}</div></div>`).join("")}</div>
+    const rows = (list) => list.map((r) =>
+      `<div class="route-row" data-r="${esc(r.route_id)}">${lineMark(r)}<div class="name">${esc(r.long_name)}</div></div>`).join("");
+    panel.innerHTML = `<div class="section-title">Metro</div>${rows(allRoutes.filter((r) => r.type === "metro"))}
+      <div class="section-title">REM</div>${rows(allRoutes.filter((r) => r.type === "rem"))}
+      <div class="section-title">exo trains</div>${rows(allRoutes.filter((r) => r.type === "train"))}
       <div class="section-title">Bus lines</div>${grid(allRoutes.filter((r) => r.type === "bus" && !r.night))}
       <div class="section-title">Night buses</div>${grid(allRoutes.filter((r) => r.type === "bus" && r.night))}`;
   } else {
@@ -473,9 +514,10 @@ async function showSearch(text) {
     if (q.value.trim() !== text) return;
     panel.innerHTML =
       (d.routes.length ? `<div class="section-title">Lines</div>` + d.routes.map((r) =>
-        `<div class="route-row press" data-r="${esc(r.route_id)}">${badge(r)}<div class="name">${esc(r.long_name)}</div></div>`).join("") : "") +
+        `<div class="route-row" data-r="${esc(r.route_id)}">${lineMark(r)}<div><div class="name">${esc(r.long_name)}</div>
+          <div class="sub">${KIND_LABEL[r.type]}${r.network !== "STM" ? " · " + r.network : ""}</div></div></div>`).join("") : "") +
       (d.stops.length ? `<div class="section-title">Stops</div>` + d.stops.map((s) =>
-        `<div class="route-row press" data-s="${esc(s.stop_id)}"><span class="badge code">${esc(s.code)}</span>
+        `<div class="route-row" data-s="${esc(s.stop_id)}"><span class="badge code">${esc(s.code || "•")}</span>
          <div><div class="name">${esc(s.name)}</div><div class="sub">${s.routes.slice(0, 12).map(esc).join(" · ")}</div></div></div>`).join("") : "") ||
       `<div class="empty">Nothing matches “${esc(text)}”.</div>`;
   }
@@ -505,9 +547,10 @@ function renderVehicles() {
     const isSel = state.focusTrip ? v.trip_id === state.focusTrip : false;
     const off = state.focusRoute && (v.route_id !== state.focusRoute ||
       (state.focusDir != null && v.direction_id !== state.focusDir));
-    if (off && small) continue;
+    // zoomed out you still see every vehicle; ones not on the line you're viewing are dimmed
     const sm = (small || off) && !isSel;
-    const ring = v.kind === "metro" ? "#ffffff" : ringColor(v.delay);
+    const rail = v.kind !== "bus";
+    const ring = rail ? "#ffffff" : ringColor(v.delay);
     const key = [sm, off, isSel, ring, v.bearing].join("|");
     seen.add(v.id);
     let m = vehMarkers.get(v.id);
@@ -518,14 +561,14 @@ function renderVehicles() {
     } else m.setLatLng([v.lat, v.lon]);
     if (m._key !== key) {
       m._key = key;
-      const size = sm ? 12 : 30;
+      const size = sm ? (off ? 8 : 12) : 30;
       m.setIcon(L.divIcon({ className: "vicon", iconSize: [size, size], iconAnchor: [size / 2, size / 2],
-        html: `<div class="veh ${sm ? "small" : ""} ${off ? "dim" : ""} ${isSel ? "sel" : ""} ${v.kind}"
+        html: `<div class="veh ${sm ? "small" : ""} ${off ? "dim" : ""} ${isSel ? "sel" : ""} ${v.kind} ${rail ? "rail" : ""}"
           style="--c:#${r.color};--tc:#${r.text_color};--ring:${ring};--rot:${v.bearing ?? 0}deg">
           ${v.bearing != null && v.kind === "bus" ? '<div class="arrow"></div>' : ""}<div class="b">${esc(r.short_name)}</div></div>` }));
-      m.setZIndexOffset(isSel ? 1000 : off ? -100 : v.kind === "metro" ? 500 : 0);
+      m.setZIndexOffset(isSel ? 1000 : off ? -100 : rail ? 500 : 0);
     }
-    const tip = v.kind === "metro" ? `Metro ${esc(r.short_name)} → ${esc(v.headsign)}<br><small>timetable position</small>`
+    const tip = rail ? `${KIND_LABEL[v.kind]} ${esc(r.short_name)} → ${esc(v.headsign)}<br><small>timetable position</small>`
       : `Bus ${esc(r.short_name)} · ${v.delay == null ? "no delay data" : v.delay >= 1.5 ? `${Math.round(v.delay)} min late` : v.delay <= -1 ? `${Math.round(-v.delay)} min early` : "on time"}`;
     if (m._tip !== tip) { m._tip = tip; m.unbindTooltip().bindTooltip(tip, { className: "vt", direction: "top", offset: [0, -12] }); }
   }
@@ -618,6 +661,7 @@ $("#status").onclick = () => {
     return;
   }
   state.view = { type: "home" };
+  drawNetwork().catch(console.warn);
   startGPS();
   render({ first: true });
   loadVehicles(); loadStatus();

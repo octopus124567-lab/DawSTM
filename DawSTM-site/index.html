@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>DawSTM</title>
-  <meta name="theme-color" content="#0B2A4A">
+  <meta name="theme-color" content="#ffffff">
   <meta name="description" content="Live STM metro & bus times with delay predictions">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon-192.png">
@@ -14,36 +14,38 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="DawSTM">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <div id="app">
     <aside id="sheet">
-      <header id="top">
-        <div class="brand">
-          <button id="back" class="icon-btn" aria-label="Back" hidden>
-            <svg viewBox="0 0 24 24" width="22" height="22"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </button>
-          <span class="logo"><span class="mark">D</span>Daw<b>STM</b></span>
-          <button id="status" class="status" title="Live feed and model status">
-            <i class="dot"></i><span>Connecting…</span>
-          </button>
-        </div>
-        <div class="search">
-          <svg viewBox="0 0 24 24" width="18" height="18"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16.5 16.5L21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-          <input id="q" type="search" placeholder="Search any line or stop" autocomplete="off" enterkeyhint="search">
-          <button id="cancel" class="cancel press" type="button">Cancel</button>
-        </div>
-      </header>
       <main id="panel"></main>
+      <footer id="bar">
+        <span class="logo">Daw<b>STM</b></span>
+        <button id="status" class="status" title="Live feed and model status">
+          <i class="dot"></i><span>Connecting…</span>
+        </button>
+      </footer>
     </aside>
     <div id="map"></div>
+    <!-- floats above the map and the list -->
+    <div id="float" class="search">
+      <button id="back" class="icon-btn" aria-label="Back" hidden>
+        <svg viewBox="0 0 24 24" width="22" height="22"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <svg class="mag" viewBox="0 0 24 24" width="18" height="18"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16.5 16.5L21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <input id="q" type="search" placeholder="Search lines, stops, stations" autocomplete="off" enterkeyhint="search">
+      <button id="cancel" class="cancel press" type="button">Cancel</button>
+    </div>
     <button id="locate" class="fab" title="Use my location" aria-label="Use my location">
-      <svg viewBox="0 0 24 24" width="22" height="22"><circle cx="12" cy="12" r="4" fill="currentColor"/><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 1v3M12 20v3M1 12h3M20 12h3" stroke="currentColor" stroke-width="2"/></svg>
+      <svg viewBox="0 0 24 24" width="20" height="20"><path d="M20.5 3.5L3.8 10.4c-.8.3-.7 1.4.1 1.6l6.6 1.5 1.5 6.6c.2.8 1.3.9 1.6.1L20.5 3.5z" fill="currentColor"/></svg>
     </button>
   </div>
   <dialog id="about"></dialog>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.0.22/leaflet-maplibre-gl.js"></script>
   <!-- dev only: dev_server.py serves your key here; on the real site this 404s harmlessly -->
   <script src="config.local.js" onerror="void 0"></script>
   <script src="engine.js"></script>

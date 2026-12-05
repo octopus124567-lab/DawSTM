@@ -96,8 +96,9 @@ const Engine = (() => {
         stopPats[si].push([p, k - A.patOff[p]]);
         for (const r of rs) stopRoutes[si].add(r);
       }
-      if (t1 > t0 && routeIdx[A.tripRoute[t0]].type === 1) metroPats.push(p);
+      if (t1 > t0 && kindOf(routeIdx[A.tripRoute[t0]]) !== "bus") metroPats.push(p);
     }
+    for (const s of stops) s.rail = [...stopRoutes[s.i]].some((r) => kindOf(routeIdx[r]) !== "bus");
     tripById = new Map();
     for (let t = 0; t < A.tripId.length; t++) tripById.set(A.tripId[t], t);
 
@@ -412,12 +413,17 @@ const Engine = (() => {
   }
 
   /* ------------------------------------------------------------ JSON shapes (same as the old server) */
+  // GTFS route_type -> kind; rail kinds have no live feed and are placed from the timetable
+  const KIND = { 0: "rem", 1: "metro", 2: "train", 3: "bus" };
+  const RANK = { metro: 0, rem: 1, train: 2, bus: 3 };
+  const kindOf = (r) => KIND[r.type] || "bus";
+  const networkOf = (r) => (r.id.startsWith("exo:") ? "exo" : r.id.startsWith("rem:") ? "REM" : "STM");
   const brief = (r) => ({ route_id: r.id, short_name: r.short, long_name: r.long, color: r.color,
-    text_color: r.text, type: r.type === 1 ? "metro" : "bus", night: r.night });
+    text_color: r.text, type: kindOf(r), network: networkOf(r), night: r.night });
   const stopBrief = (s) => ({ stop_id: s.id, code: s.code, name: s.name, lat: s.lat, lon: s.lon,
     parent: s.parent || null, wheelchair: s.wc === 1 });
   function dirLabel(r, dir, head) {
-    if (r.type === 1) return head;
+    if (kindOf(r) !== "bus") return head;
     const d = r.dirs.find((x) => x.dir === dir);
     return (d && d.label) || head;
   }
@@ -438,12 +444,12 @@ const Engine = (() => {
   function nearby(lat, lon, radius = 650) {
     const near = [];
     for (const s of stops) {
-      if (s.type !== 0 || Math.abs(s.lat - lat) > 0.02 || Math.abs(s.lon - lon) > 0.03) continue;
+      if (s.type !== 0 || Math.abs(s.lat - lat) > 0.03 || Math.abs(s.lon - lon) > 0.04) continue;
       const d = haversine(lat, lon, s.lat, s.lon);
-      if (d <= radius) near.push([s, d]);
+      if (d <= (s.rail ? Math.max(radius, 1600) : radius)) near.push([s, d]);
     }
     near.sort((a, b) => a[1] - b[1]);
-    const top = near.slice(0, 60);
+    const top = [...near.filter(([s]) => !s.rail).slice(0, 60), ...near.filter(([s]) => s.rail).slice(0, 30)];
     if (!top.length) return { groups: [], stops: [] };
     const dist = new Map(top.map(([s, d]) => [s.i, d]));
     const deps = enrich(departures(top.map(([s]) => s.i)));
@@ -463,7 +469,7 @@ const Engine = (() => {
       out.push({ route: j.route, direction_id: j.direction_id, headsign: j.headsign,
         stop: stopBrief(stops[g.si]), distance: Math.round(g.dist), departures: ds.map(depJson) });
     }
-    out.sort((a, b) => (a.route.type !== "metro") - (b.route.type !== "metro") ||
+    out.sort((a, b) => RANK[a.route.type] - RANK[b.route.type] ||
       Math.floor(a.distance / 150) - Math.floor(b.distance / 150) || a.departures[0].eta - b.departures[0].eta);
     return { groups: out.slice(0, 40),
       stops: top.slice(0, 40).map(([s, d]) => ({ ...stopBrief(s), distance: Math.round(d) })) };
@@ -560,7 +566,7 @@ const Engine = (() => {
           while (i < last - 1 && ts.dep[i + 1] <= s) i++;
           const f = Math.min(1, Math.max(0, (s - ts.dep[i]) / Math.max(1, ts.dep[i + 1] - ts.dep[i])));
           const r = routeIdx[A.tripRoute[t]];
-          out.push({ id: "M" + A.tripId[t], trip_id: String(A.tripId[t]), route_id: r.id, kind: "metro",
+          out.push({ id: "M" + A.tripId[t], trip_id: String(A.tripId[t]), route_id: r.id, kind: kindOf(r),
             direction_id: A.tripDir[t],
             lat: ts.lat[i] + f * (ts.lat[i + 1] - ts.lat[i]), lon: ts.lon[i] + f * (ts.lon[i + 1] - ts.lon[i]),
             headsign: S.headsigns[A.tripHead[t]] });
@@ -597,7 +603,7 @@ const Engine = (() => {
   }
 
   function allRoutes() {
-    return S.routes.map(brief).sort((a, b) => (a.type !== "metro") - (b.type !== "metro") ||
+    return S.routes.map(brief).sort((a, b) => RANK[a.type] - RANK[b.type] ||
       a.night - b.night || (parseInt(a.short_name) || 9999) - (parseInt(b.short_name) || 9999));
   }
 
@@ -605,7 +611,14 @@ const Engine = (() => {
     return { realtime_age: RT.updated ? Math.round(now() - RT.updated) : null,
       realtime_error: RT.error, vehicles: RT.vehicles.size, trip_updates: 0, has_key: !!apiKey(),
       model_loaded: true, model_metrics: M.metrics, model_version: M.v2 ? 2 : 1, model_method: M.method,
-      model_days: M.days, model_test_pairs: M.test_pairs, data_built: S.built, feed_end: S.feed_end };
+      model_days: M.days, model_test_pairs: M.test_pairs, data_built: S.built, feed_end: S.feed_end,
+      feed_ends: S.feed_ends || {} };
+  }
+
+  /* every line drawn once, faint, for the map background (one direction per line) */
+  function network() {
+    return S.routes.filter((r) => r.dirs.length).map((r) => ({ route_id: r.id, color: r.color, type: kindOf(r),
+      night: r.night, shape: r.dirs[0].shape }));
   }
 
   /* drop-in replacement for the old fetch("/api/...") */
@@ -615,6 +628,7 @@ const Engine = (() => {
     switch (seg[0]) {
       case "status": return status();
       case "routes": return allRoutes();
+      case "network": return network();
       case "search": return search(q.get("q") || "");
       case "nearby": return nearby(+q.get("lat"), +q.get("lon"), +(q.get("radius") || 650));
       case "stop": return stop(seg[1]);
