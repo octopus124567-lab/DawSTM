@@ -130,6 +130,70 @@ function ringColor(delay) {
   if (delay < 5) return "#e98a00";
   return "#e0393e";
 }
+/* ---------------------------------------------------------------- pins (saved on this phone) */
+const PIN_ICON = `<svg viewBox="0 0 24 24" width="20" height="20"><path d="M14.5 3.5l6 6-2.3.8-3.7 3.7.4 4.5-1.9 1.9-3.6-3.6L4.5 21.7l-1-1 5.4-5.4-3.6-3.6 1.9-1.9 4.5.4 3.7-3.7z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>`;
+const STOP_ICON = `<svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="10" r="2.6" fill="currentColor"/></svg>`;
+const Pins = {
+  all() { try { return JSON.parse(localStorage.getItem("pins") || "[]"); } catch { return []; } },
+  key: (p) => (p.type === "route" ? `route|${p.id}|${p.dir}|${p.stop}` : `stop|${p.id}`),
+  has(p) { const k = Pins.key(p); return Pins.all().some((x) => Pins.key(x) === k); },
+  toggle(p) {
+    const k = Pins.key(p), a = Pins.all(), on = !a.some((x) => Pins.key(x) === k);
+    localStorage.setItem("pins", JSON.stringify(on ? [...a, p] : a.filter((x) => Pins.key(x) !== k)));
+    state.pinnedHTML = null;
+    return on;
+  },
+};
+const pinButton = (p) => `<button class="pin-btn press ${Pins.has(p) ? "on" : ""}" aria-label="Pin" aria-pressed="${Pins.has(p)}">${PIN_ICON}</button>`;
+function wirePin(p) {
+  const b = panel.querySelector(".pin-btn");
+  if (!b) return;
+  b.onclick = (e) => {
+    e.stopPropagation();
+    const on = Pins.toggle(p);
+    b.classList.toggle("on", on); b.setAttribute("aria-pressed", on);
+    b.classList.remove("pop"); void b.offsetWidth; b.classList.add("pop");
+  };
+}
+const enc = encodeURIComponent;
+// pinned lines and stops, shown under the nearby list
+async function renderPinned(box) {
+  const pins = Pins.all();
+  if (!pins.length) {
+    box.innerHTML = `<div class="pin-tip">Open any line or stop and tap ${PIN_ICON.replace('width="20" height="20"', 'width="15" height="15"')} to keep it here.</div>`;
+    return;
+  }
+  const rows = await Promise.all(pins.map(async (p, i) => {
+    try {
+      if (p.type === "route") {
+        const [det, up] = await Promise.all([getRoute(p.id),
+          api(`/api/route/${enc(p.id)}/upcoming?dir=${p.dir}&stop=${enc(p.stop)}`)]);
+        const [f, ...rest] = up.departures.slice(0, 3);
+        const then = rest.length ? `then ${rest.map((x) => minsLabel(x.eta)).join(", ")}${rest.every((x) => minsTo(x.eta) < 60) ? " min" : ""}` : "";
+        return `<div class="nl-line"><div class="nl-id">${lineMark(det.route)}</div><div class="nl-dirs">
+          <div class="nl-dir" data-pin="${i}"><div class="nl-to"><div class="nl-head">${esc(p.label || f?.headsign || "")}</div>
+            <div class="nl-then">${[esc(up.stop.name), f ? then : "none in the next 4 h"].filter(Boolean).join(" · ")}</div></div>
+          <div class="nl-min">${f ? bigTime(f) : `<div class="big" style="color:var(--ink-3)">–</div>`}</div></div></div></div>`;
+      }
+      const d = await api(`/api/stop/${enc(p.id)}`);
+      const deps = d.departures.slice(0, 4);
+      return `<div class="nl-line"><div class="nl-id"><span class="lm stopmark">${STOP_ICON}</span></div><div class="nl-dirs">
+        <div class="nl-dir" data-pin="${i}"><div class="nl-to"><div class="nl-head">${esc(d.stop.name)}</div>
+          <div class="nl-then">${deps.slice(1).map((x) => (minsTo(x.eta) < 60 ? `${esc(x.route.short_name)} in ${minsLabel(x.eta)} min` : `${esc(x.route.short_name)} at ${clock(x.eta)}`)).join(" · ") || "No departures soon"}</div></div>
+        <div class="nl-min">${deps[0] ? `<div class="pin-first">${esc(deps[0].route.short_name)}</div>${bigTime(deps[0])}` : ""}</div></div></div></div>`;
+    } catch { return ""; }
+  }));
+  if (!box.isConnected) return;
+  state.pinnedHTML = `<div class="list-title">Pinned</div><div class="nl">${rows.join("")}</div>`;
+  box.innerHTML = state.pinnedHTML;
+  wirePinnedRows(box, pins);
+}
+function wirePinnedRows(box, pins) {
+  box.querySelectorAll("[data-pin]").forEach((el) => (el.onclick = () => {
+    const p = pins[+el.dataset.pin];
+    go(p.type === "route" ? { type: "route", id: p.id, dir: p.dir, stop: p.stop } : { type: "stop", id: p.id });
+  }));
+}
 const minsLabel = (eta) => (minsTo(eta) >= 60 ? clock(eta) : `${Math.max(0, minsTo(eta))}`);
 
 /* ---------------------------------------------------------------- navigation + motion */
@@ -278,9 +342,14 @@ async function viewHome(first) {
             <div class="nl-min">${bigTime(f)}</div>
           </div>`;
         }).join("")}</div>
-      </div>`).join("") + `</div>` +
-      `<p class="hint"><span class="hint-live">Green</span> times are predicted from live GPS; grey times are the timetable.</p>`;
+      </div>`).join("") + `</div>`;
   }
+  // pinned lines/stops below the nearby list (last result shown at once, then refreshed)
+  panel.insertAdjacentHTML("beforeend", `<div id="pinned">${state.pinnedHTML || ""}</div>` +
+    `<p class="hint"><span class="hint-live">Green</span> times are predicted from live GPS; grey times are the timetable.</p>`);
+  const pbox = $("#pinned");
+  if (state.pinnedHTML) wirePinnedRows(pbox, Pins.all());
+  renderPinned(pbox);
   panel.querySelectorAll(".nl-dir").forEach((el) => (el.onclick = () =>
     go({ type: "route", id: el.dataset.r, dir: +el.dataset.d, stop: el.dataset.s })));
   const lh = $("#loc-help"); if (lh) lh.onclick = locationHelp;
@@ -361,12 +430,14 @@ async function viewRoute(v, first) {
   const nLive = state.vehicles.buses.filter((b) => b.route_id === v.id && b.direction_id === v.dir).length;
   const di = det.directions.indexOf(D);
   const away = state.gps ? Math.round(distM(state.gps, [S.lat, S.lon])) : null;
+  // a pin remembers this line, direction and stop
+  const pinOf = () => ({ type: "route", id: v.id, dir: v.dir, stop: v.stop, label: D.label });
 
   panel.innerHTML = `
     <div class="hero route-hero" style="--c:${color}">${badge(det.route)}
       <div><h2>${esc(det.route.long_name)}</h2>
       <div class="meta">${isRail(det.route) ? `${KIND_LABEL[det.route.type]} · times and positions from the timetable` :
-        `${nLive} bus${nLive === 1 ? "" : "es"} live in this direction`}</div></div></div>
+        `${nLive} bus${nLive === 1 ? "" : "es"} live in this direction`}</div></div>${pinButton(pinOf())}</div>
     ${det.directions.length > 1 ? `<div class="seg" style="--n:${det.directions.length};--k:${di}"><span class="pill"></span>
       ${det.directions.map((x, i) => `<button class="press ${i === di ? "on" : ""}" data-d="${x.direction_id}">→ ${esc(x.label)}</button>`).join("")}</div>` : ""}
     <div class="section-title">Upcoming at ${esc(S?.name)}${away != null ? ` <span class="muted">· ${away < 1000 ? away + " m" : (away / 1000).toFixed(1) + " km"}</span>` : ""}</div>
@@ -396,6 +467,7 @@ async function viewRoute(v, first) {
         <div class="t" style="color:${t && isRT(t) ? "var(--ok)" : "inherit"}">${tt}${t ? `<small>${isRT(t) ? "live" : "sched."}</small>` : ""}</div></div>`;
     }).join("")}</div>`;
 
+  wirePin(pinOf());
   panel.querySelectorAll(".seg button").forEach((b, i) => (b.onclick = () => {
     if (+b.dataset.d === v.dir) return;
     const seg = b.parentElement;
@@ -430,11 +502,12 @@ async function viewStop(id, first) {
     renderVehicles();
   }
   const deps = d.departures;
-  panel.innerHTML = `<div class="hero">
+  const pin = { type: "stop", id };
+  panel.innerHTML = `<div class="hero with-pin"><div class="hero-text">
       <h2>${esc(d.stop.name)}</h2>
-      <div class="meta">Stop ${esc(d.stop.code)}${d.stop.wheelchair ? " · ♿ accessible" : ""}</div>
+      <div class="meta">${d.stop.code ? `Stop ${esc(d.stop.code)}` : "Station"}${d.stop.wheelchair ? " · ♿ accessible" : ""}</div>
       <div class="chips">${d.routes.map((r) => `<span class="press" data-r="${esc(r.route_id)}">${badge(r, true)}</span>`).join("")}</div>
-    </div>
+    </div>${pinButton(pin)}</div>
     <div class="section-title">Next departures</div>
     <div class="up-list">${deps.length ? deps.map((x, i) => `<div class="dep press" data-i="${i}">
       ${badge(x.route)}
@@ -444,6 +517,7 @@ async function viewStop(id, first) {
   panel.querySelectorAll("[data-r]").forEach((el) => (el.onclick = () =>
     go({ type: "route", id: el.dataset.r, dir: null, stop: d.stop.stop_id })));
   panel.querySelectorAll(".dep").forEach((el) => (el.onclick = () => go({ type: "trip", id: deps[+el.dataset.i].trip_id })));
+  wirePin(pin);
 }
 
 /* ---------------------------------------------------------------- trip page */

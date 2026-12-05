@@ -407,3 +407,32 @@ body.searching #float { box-shadow: 0 1px 2px rgba(11,42,74,.06), 0 4px 14px rgb
 #panel { overflow-x: hidden; }
 .nl-dir + .nl-dir { border-top: 0; }.veh.small.dim { width: 8px; height: 8px; opacity: .45; filter: grayscale(.8); }
 .veh.small.dim .b { box-shadow: none; }
+/* ================================================================ v4: bar at the edge, clear back button, pins */
+/* the home-indicator inset (~34px on iPhone) left a 1 cm gap; sit just above the indicator instead */
+#bar { padding: 7px 18px max(6px, calc(env(safe-area-inset-bottom) - 20px)); }
+
+/* back: a solid Dawson-blue pill you can't miss */
+#float.has-back { padding-left: 6px; }
+#float #back { width: auto; height: 38px; padding: 0 14px 0 8px; border-radius: 12px; gap: 2px;
+  display: inline-flex; align-items: center; background: var(--accent); color: #fff; font-weight: 700; font-size: 15px;
+  box-shadow: 0 2px 8px rgba(18,131,198,.35); }
+#float #back:hover, #float #back:active { background: #0f6fa9; }
+#float #back svg { width: 22px; height: 22px; }
+
+/* pin toggle on line and stop pages */
+.pin-btn { margin-left: auto; flex-shrink: 0; width: 40px; height: 40px; border-radius: 50%; border: 0;
+  background: #f1f3f5; color: var(--ink-3); display: grid; place-items: center; }
+.pin-btn.on { background: var(--sky); color: var(--accent); }
+.pin-btn.on svg path { fill: currentColor; }
+.pin-btn.pop { animation: pinpop .35s var(--spring); }
+@keyframes pinpop { 40% { transform: scale(1.25); } }
+.hero.with-pin { display: flex; align-items: flex-start; gap: 12px; }
+.hero.with-pin > .hero-text { flex: 1; min-width: 0; }
+
+/* pinned section on the home list */
+.lm.stopmark { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 10px;
+  background: #f1f3f5; color: var(--navy); }
+.pin-tip { font-size: 12.5px; color: var(--ink-3); padding: 10px 0 2px; }
+.pin-tip svg { vertical-align: -3px; }.nl-min { text-align: right; }
+.pin-first { font-size: 11px; font-weight: 700; color: var(--ink-3); text-align: right; margin-bottom: 1px; }
+.route-hero .pin-btn { align-self: center; }html, body, #app { overflow: hidden; }   /* only the list scrolls, never the page */
