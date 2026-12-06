@@ -802,3 +802,20 @@ html.dark .fab { background: var(--black); box-shadow: 0 0 0 1px var(--line), 0 
   body.plan-typing #float { display: none; }
 }
 .opt-stop { white-space: nowrap; } .opt-stop svg { vertical-align: -2px; margin-right: 2px; }
+
+/* ================================================================ v14: saved places, day picker, next train */
+.places { display: flex; gap: 8px; margin: 8px 0 6px; }
+.place { flex: 1; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 9px 8px;
+  border: 1.5px solid var(--line); border-radius: 999px; background: var(--card); color: var(--ink);
+  font: inherit; font-size: 14px; font-weight: 650; cursor: pointer; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.place svg { color: var(--orange); flex: none; }
+.place span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.place.unset { border-style: dashed; color: var(--ink-2); }
+.place i { font-style: normal; font-weight: 700; color: var(--orange); }
+.plan-fields.one { padding-right: 0; }
+.list-title svg { vertical-align: -3px; color: var(--orange); }
+.place-del { display: flex; justify-content: center; padding: 12px; margin-top: 4px; color: var(--bad); font-weight: 650; }
+.plan-when select { border: 0; background: none; color: inherit; font: inherit; padding: 0; cursor: pointer; outline: none; }
+.plan-when select option { color: #111; }
+.tag.train { background: var(--sky); color: var(--ink); }
+.opt-train-title { margin-top: 14px; }

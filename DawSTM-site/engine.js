@@ -881,9 +881,13 @@ const Engine = (() => {
     return { ...a, board: tau + Math.round(gap / 2), gap };
   }
 
-  function raptor(access, egress, tau0, svcs, cancel) {
-    const n = stops.length, best = new Float64Array(n).fill(Infinity);
-    const arr = [new Float64Array(n).fill(Infinity)], par = [new Map()];
+  const isTrainPat = (p) => kindOf(routeIdx[A.tripRoute[A.patTripOff[p]]]) === "train";
+  /* needTrain: only routes that ride an exo train count. Every stop then has two states (index i: no
+   * train yet, i + n: a train was taken); riding a train moves you to the second, and you can only
+   * finish from it. */
+  function raptor(access, egress, tau0, svcs, cancel, needTrain = false) {
+    const n = stops.length, F = needTrain ? 2 : 1, N = n * F, best = new Float64Array(N).fill(Infinity);
+    const arr = [new Float64Array(N).fill(Infinity)], par = [new Map()];
     let marked = new Set();
     for (const [i, w] of access) if (tau0 + w < arr[0][i]) { arr[0][i] = best[i] = tau0 + w; par[0].set(i, { kind: "access", w }); marked.add(i); }
     let target = Infinity;
@@ -893,20 +897,24 @@ const Engine = (() => {
       arr.push(cur); par.push(P);
       // patterns through the stops improved last round, from their earliest such position
       const Q = new Map();
-      for (const i of marked) for (const [p, pos] of stopPats[i]) { const q = Q.get(p); if (q === undefined || pos < q) Q.set(p, pos); }
+      for (const c of marked) {
+        const f = (c / n) | 0;
+        for (const [p, pos] of stopPats[c - f * n]) { const key = p * F + f, q = Q.get(key); if (q === undefined || pos < q) Q.set(key, pos); }
+      }
       const newly = new Set();
-      for (const [p, pos0] of Q) {
+      for (const [key, pos0] of Q) {
+        const p = Math.floor(key / F), f = key - p * F, bOff = f * n, aOff = (needTrain && isTrainPat(p) ? 1 : f) * n;
         const o = A.patOff[p], len = A.patOff[p + 1] - o, metro = isMetroPat(p);
         let trip = null, bPos = -1, base = 0;   // base: virtual departure offset for the metro
         for (let k = pos0; k < len; k++) {
-          const i = A.patStops[o + k];
+          const si = A.patStops[o + k], ia = si + aOff, i = si + bOff;
           if (trip) {
             const at = metro ? base + tTime(trip.t, k) : tTime(trip.t, k) + trip.shift;
-            if (at < Math.min(best[i], target)) {
-              cur[i] = best[i] = at;
-              P.set(i, { kind: "ride", p, t: trip.t, shift: trip.shift, from: A.patStops[o + bPos], bPos, aPos: k,
+            if (at < Math.min(best[ia], target)) {
+              cur[ia] = best[ia] = at;
+              P.set(ia, { kind: "ride", p, t: trip.t, shift: trip.shift, from: A.patStops[o + bPos] + bOff, bPos, aPos: k,
                 metro, gap: trip.gap, board: trip.board });
-              newly.add(i);
+              newly.add(ia);
             }
           }
           if (k === len - 1 || prev[i] === Infinity) continue;
@@ -924,13 +932,17 @@ const Engine = (() => {
         }
       }
       // walk to nearby stops to change vehicles
-      for (const i of [...newly]) for (const [j, w] of footpaths(i)) {
-        const at = cur[i] + w;
-        if (at < Math.min(best[j], target)) { cur[j] = best[j] = at; P.set(j, { kind: "walk", from: i, w: w - XFER_PAD }); newly.add(j); }
+      for (const c of [...newly]) {
+        const off = ((c / n) | 0) * n;
+        for (const [j0, w] of footpaths(c - off)) {
+          const j = j0 + off, at = cur[c] + w;
+          if (at < Math.min(best[j], target)) { cur[j] = best[j] = at; P.set(j, { kind: "walk", from: c, w: w - XFER_PAD }); newly.add(j); }
+        }
       }
       // best way to finish this round (walk from the last stop)
       let bestEnd = null;
-      for (const [i, w] of egress) if (cur[i] + w < (bestEnd ? bestEnd.at : Infinity)) bestEnd = { at: cur[i] + w, i, w };
+      const eOff = (F - 1) * n;
+      for (const [i0, w] of egress) { const i = i0 + eOff; if (cur[i] + w < (bestEnd ? bestEnd.at : Infinity)) bestEnd = { at: cur[i] + w, i, w }; }
       if (bestEnd && bestEnd.at < target) { target = bestEnd.at; results.push({ r, ...bestEnd }); }
       marked = newly;
     }
@@ -938,17 +950,17 @@ const Engine = (() => {
   }
 
   function legsOf(res, par, mid0) {
-    const legs = [];
+    const legs = [], n = stops.length;   // stop states can be offset by n (train search): % n gives the stop
     let r = res.r, i = res.i;
-    legs.push({ mode: "walk", toDest: true, from: i, secs: res.w });
+    legs.push({ mode: "walk", toDest: true, from: i % n, secs: res.w });
     while (true) {
       // a stop's best time can carry over from an earlier round: its parent is stored in that round
       while (r > 0 && !par[r].has(i)) r--;
       const pa = par[r].get(i);
       if (!pa) break;
-      if (pa.kind === "access") { legs.push({ mode: "walk", fromOrigin: true, to: i, secs: pa.w }); break; }
-      if (pa.kind === "walk") { legs.push({ mode: "walk", from: pa.from, to: i, secs: pa.w }); i = pa.from; continue; }
-      legs.push({ mode: "ride", ...pa, to: i });
+      if (pa.kind === "access") { legs.push({ mode: "walk", fromOrigin: true, to: i % n, secs: pa.w }); break; }
+      if (pa.kind === "walk") { legs.push({ mode: "walk", from: pa.from % n, to: i % n, secs: pa.w }); i = pa.from; continue; }
+      legs.push({ mode: "ride", ...pa, from: pa.from % n, to: i % n });
       i = pa.from; r--;
     }
     legs.reverse();
@@ -1070,6 +1082,17 @@ const Engine = (() => {
       sigs.add(sig); shown.push(o);
     }
     const options = shown.slice(0, 6);
+    // last in the list: the next route that takes an exo train, when none of the above does
+    // (only if it isn't absurdly slow next to the shortest trip)
+    const usesTrain = (o) => o.legs.some((l) => l.mode === "train");
+    if (access.length && egress.length && !options.some(usesTrain)) {
+      const { results, par } = raptor(access, egress, tau0, svcs, cancel, true);
+      const res = results[results.length - 1];
+      const a = res && add(res, par);
+      if (a && a.o && usesTrain(a.o) && a.o.duration <= shortest.duration * 2 + 30 * 60 && !options.includes(a.o)) {
+        a.o.train = true; options.push(a.o);
+      }
+    }
     return { options, at: Math.round(t0), direct_m: Math.round(direct) };
   }
 

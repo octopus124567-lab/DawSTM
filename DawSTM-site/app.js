@@ -645,7 +645,7 @@ async function viewHome(first) {
     : state.gpsState === "outside" ? `<div class="banner">${tr("You're outside Montréal, so this shows downtown.", "Vous êtes hors de Montréal : centre-ville affiché.")}</div>`
     : !state.gps ? `<div class="banner">${tr("Still looking for GPS… showing downtown for now.", "Recherche du GPS… centre-ville affiché pour l'instant.")}</div>` : "";
 
-  const cta = `<button id="plan-cta" class="plan-cta press">${ROUTE_ICON}<span>${tr("Where to?", "Où allez-vous ?")}</span></button>`;
+  const cta = `<button id="plan-cta" class="plan-cta press">${ROUTE_ICON}<span>${tr("Where to?", "Où allez-vous ?")}</span></button>` + placeChips();
   if (!lines.size) {
     panel.innerHTML = banner + cta + `<div class="empty">${tr("Nothing leaving nearby in the next 90 minutes.<br><br>Search any line, stop or station above.",
       "Aucun départ à proximité dans les 90 prochaines minutes.<br><br>Cherchez une ligne, un arrêt ou une station ci-dessus.")}</div>`;
@@ -683,6 +683,7 @@ async function viewHome(first) {
   const lh = $("#loc-help"); if (lh) lh.onclick = locationHelp;
   const lo = $("#loc-on"); if (lo) lo.onclick = enableLocation;
   $("#plan-cta").onclick = () => openPlanner();
+  wirePlaceChips(panel);
 }
 
 /* ---------------------------------------------------------------- line page */
@@ -906,8 +907,69 @@ const durText = (s) => { const m = Math.max(1, Math.round(s / 60)); return m < 6
 const distText = (m) => (m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1).replace(".", tr(".", ","))} km`);
 function leaveText(t) {
   const m = minsTo(t);
+  if (m >= 60 && dayKey(t) !== dayKey(Date.now() / 1000)) return tr(`Leave ${dayLabel(t)} at ${clock(t)}`, `Partez ${dayLabel(t)} à ${clock(t)}`);
   return m <= 0 ? tr("Leave now", "Partez maintenant") : m < 60 ? tr(`Leave in ${m} min`, `Partez dans ${m} min`) : tr(`Leave at ${clock(t)}`, `Partez à ${clock(t)}`);
 }
+/* saved places (home, school, work): kept only in this phone's storage, never sent anywhere.
+ * First tap: choose the address. Later taps: route there. Long-press (or right-click) to change it. */
+const PLACE_KINDS = ["home", "school", "work"];
+const PLACE_ICON = {
+  home: `<svg viewBox="0 0 24 24" width="16" height="16"><path d="M4 11l8-6.5 8 6.5M6.5 9.5V19h11V9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  school: `<svg viewBox="0 0 24 24" width="16" height="16"><path d="M2.5 9.5L12 5l9.5 4.5L12 14 2.5 9.5zM6.5 11.5V16c0 1.3 2.5 2.8 5.5 2.8s5.5-1.5 5.5-2.8v-4.5M21.5 9.5v5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  work: `<svg viewBox="0 0 24 24" width="16" height="16"><rect x="3.5" y="7.5" width="17" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 7.5V5.8c0-.7.6-1.3 1.3-1.3h3.4c.7 0 1.3.6 1.3 1.3v1.7M3.5 12.5h17" fill="none" stroke="currentColor" stroke-width="2"/></svg>`,
+};
+const placeName = (k) => ({ home: tr("Home", "Maison"), school: tr("School", "École"), work: tr("Work", "Travail") })[k];
+const placeOf = (k) => ({ home: tr("your home", "votre maison"), school: tr("your school", "votre école"), work: tr("your work", "votre travail") })[k];
+const Places = {
+  all() { try { return JSON.parse(localStorage.getItem("paPlaces") || "{}"); } catch { return {}; } },
+  get(k) { return this.all()[k] || null; },
+  set(k, p) { const a = this.all(); if (p) a[k] = p; else delete a[k]; localStorage.setItem("paPlaces", JSON.stringify(a)); },
+};
+function placeChips() {
+  const a = Places.all();
+  return `<div class="places">${PLACE_KINDS.map((k) => `<button class="place press${a[k] ? "" : " unset"}" data-place="${k}"
+    title="${a[k] ? esc(a[k].name) + " · " + tr("hold to change", "maintenir pour modifier") : tr("Set address", "Choisir l'adresse")}">${PLACE_ICON[k]}<span>${placeName(k)}</span>${a[k] ? "" : "<i>+</i>"}</button>`).join("")}</div>`;
+}
+function wirePlaceChips(root) {
+  root.querySelectorAll("[data-place]").forEach((b) => {
+    const k = b.dataset.place;
+    let timer = 0, held = false;
+    b.addEventListener("pointerdown", () => { held = false; timer = setTimeout(() => { held = true; editPlace(k); }, 550); });
+    for (const ev of ["pointerup", "pointerleave", "pointercancel"]) b.addEventListener(ev, () => clearTimeout(timer));
+    b.oncontextmenu = (e) => { e.preventDefault(); clearTimeout(timer); if (!held) editPlace(k); held = true; };
+    b.onclick = () => { if (held) { held = false; return; } openPlace(k); };
+  });
+}
+const placeEnd = (k, p) => ({ name: placeName(k), lat: p.lat, lon: p.lon, place: k });
+function openPlace(k) {
+  const p = Places.get(k);
+  if (!p) return editPlace(k);
+  go({ type: "plan", from: ME, to: placeEnd(k, p), at: null });
+}
+function editPlace(k) { go({ type: "plan", from: ME, to: null, at: null, setPlace: k }); }
+
+// dates in Montréal time
+function tzParts(t) {
+  const p = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+    .formatToParts(new Date(t * 1000));
+  const g = (x) => +p.find((y) => y.type === x).value;
+  return { y: g("year"), m: g("month"), d: g("day"), h: g("hour"), mi: g("minute") };
+}
+const dayKey = (t) => { const p = tzParts(t); return p.y * 10000 + p.m * 100 + p.d; };
+const dayLabel = (t, long = false) => new Date(t * 1000).toLocaleDateString(LANG === "fr" ? "fr-CA" : "en-CA",
+  { weekday: long ? "long" : "short", day: "numeric", month: "short", timeZone: TZ });
+// leave on day `day` (0 = today) at "HH:MM" (or the current time of day)
+function setWhen(v, day, hhmm) {
+  const nowS = Math.floor(Date.now() / 60000) * 60, n = tzParts(nowS), nowMin = n.h * 60 + n.mi;
+  const [h, mi] = hhmm ? hhmm.split(":").map(Number) : [n.h, n.mi];
+  if (day === 0 && h * 60 + mi < nowMin - 5) day = 1;   // a time already past today means tomorrow
+  let at = Math.round(nowS + (day * 1440 + h * 60 + mi - nowMin) * 60);
+  const q = tzParts(at), drift = h * 60 + mi - (q.h * 60 + q.mi);   // daylight-saving change in between
+  if (Math.abs(drift) <= 120) at += drift * 60;
+  v.at = at; v.day = day;
+  return { day, hhmm: `${String(h).padStart(2, "0")}:${String(mi).padStart(2, "0")}` };
+}
+
 function openPlanner(toQuery = "") { go({ type: "plan", from: ME, to: null, toQuery, at: null }); }
 
 async function viewPlan(v, first) {
@@ -919,6 +981,7 @@ async function viewPlan(v, first) {
     return;
   }
   selLayer.clearLayers(); stopLayer.clearLayers(); state.drawnKey = null; renderVehicles();
+  if (v.setPlace) return viewSetPlace(v);
   const atVal = v.at ? new Date(v.at * 1000).toLocaleTimeString("en-CA", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: TZ }) : "";
   panel.innerHTML = `<div class="list-title">${tr("Directions", "Itinéraire")}</div>
     <div class="plan-fields">
@@ -932,6 +995,8 @@ async function viewPlan(v, first) {
     </div>
     <div class="plan-when">
       <button id="pw-now" class="press ${v.at ? "" : "on"}">${tr("Leave now", "Partir maintenant")}</button>
+      <label class="press pw-day ${v.at && v.day ? "on" : ""}"><select id="pw-day" aria-label="${tr("Day", "Jour")}">${[0, 1, 2, 3, 4, 5, 6].map((d) =>
+        `<option value="${d}"${(v.day || 0) === d ? " selected" : ""}>${d === 0 ? tr("Today", "Aujourd'hui") : d === 1 ? tr("Tomorrow", "Demain") : dayLabel(Date.now() / 1000 + d * 86400)}</option>`).join("")}</select></label>
       <label class="press ${v.at ? "on" : ""}">${tr("Leave at", "Partir à")} <input id="pw-time" type="time" value="${atVal}"></label>
     </div>
     <div id="plan-sugg" class="plan-sugg"></div>
@@ -944,17 +1009,15 @@ async function viewPlan(v, first) {
     fIn.value = endLabel(v.from); tIn.value = endLabel(v.to);
     computePlan(v);
   };
-  $("#pw-now").onclick = () => { v.at = null; $("#pw-time").value = ""; markWhen(false); computePlan(v); };
-  $("#pw-time").onchange = (e) => {
-    const [h, mi] = e.target.value.split(":").map(Number);
-    if (isNaN(h)) return;
-    const d = new Date(), p = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(d);
-    const nowMin = +p.find((x) => x.type === "hour").value * 60 + +p.find((x) => x.type === "minute").value;
-    let diff = h * 60 + mi - nowMin;
-    if (diff < -5) diff += 1440;   // a time earlier today means tomorrow
-    v.at = Math.round(Date.now() / 1000 + diff * 60);
+  $("#pw-now").onclick = () => { v.at = null; v.day = 0; $("#pw-time").value = ""; $("#pw-day").value = "0"; markWhen(false); computePlan(v); };
+  const applyWhen = (day, hhmm) => {
+    const w = setWhen(v, day, hhmm);
+    $("#pw-time").value = w.hhmm; $("#pw-day").value = String(w.day);
     markWhen(true); computePlan(v);
   };
+  $("#pw-time").onchange = (e) => { if (/^\d\d:\d\d/.test(e.target.value)) applyWhen(v.day || 0, e.target.value); };
+  // another day keeps the chosen time (or the time it is now)
+  $("#pw-day").onchange = (e) => applyWhen(+e.target.value, $("#pw-time").value || null);
   if (v.res && Date.now() - v.resAt < 60000) { renderPlanResults(v); drawPlan(v.res.options[0], v); }
   else if (v.to) computePlan(v);
   else {
@@ -963,7 +1026,31 @@ async function viewPlan(v, first) {
     if (v.toQuery) suggest(v, tIn, v.toQuery); else setTimeout(() => tIn.focus(), 350);
   }
 }
-const markWhen = (at) => { $("#pw-now").classList.toggle("on", !at); $("#pw-time").parentElement.classList.toggle("on", at); };
+const markWhen = (at) => {
+  $("#pw-now").classList.toggle("on", !at); $("#pw-time").parentElement.classList.toggle("on", at);
+  $("#pw-day").parentElement.classList.toggle("on", at && +$("#pw-day").value > 0);
+};
+// choosing the address of a saved place (home, school, work)
+function viewSetPlace(v) {
+  const k = v.setPlace, cur = Places.get(k);
+  panel.innerHTML = `<div class="list-title">${PLACE_ICON[k]} ${tr(`Set ${placeOf(k)}`, `Choisir l'adresse : ${placeName(k).toLowerCase()}`)}</div>
+    <div class="plan-fields one">
+      <div class="pf"><span class="pf-dot to"></span>
+        <input id="pf-to" data-end="to" autocomplete="off" spellcheck="false" enterkeyhint="search"
+          placeholder="${tr(`Address of ${placeOf(k)}`, `Adresse de ${placeOf(k)}`)}" aria-label="${placeName(k)}"></div>
+    </div>
+    <div id="plan-sugg" class="plan-sugg"></div>
+    <div id="plan-res"></div>
+    <p class="hint plan-msg">${cur ? `${tr("Now", "Actuellement")} : <b>${esc(cur.name)}</b>. ` : ""}${tr(
+      "Saved only on this phone. Hold the button to change it later.",
+      "Enregistrée seulement sur ce téléphone. Maintenez le bouton pour la modifier plus tard.")}</p>
+    ${cur ? `<button id="place-del" class="plan-row press place-del">${tr("Remove", "Supprimer")} ${placeName(k).toLowerCase()}</button>` : ""}`;
+  const inp = $("#pf-to");
+  wirePlanInput(v, inp);
+  setTimeout(() => inp.focus(), 350);
+  const del = $("#place-del");
+  if (del) del.onclick = () => { Places.set(k, null); $("#back").click(); };
+}
 const planMessage = (html) => { const b = $("#plan-res"); if (b) b.innerHTML = `<p class="hint plan-msg">${html}</p>`; };
 
 let sugTimer = 0, sugSeq = 0;
@@ -1023,6 +1110,17 @@ async function suggest(v, inp, text) {
 }
 function pickEnd(v, inp, item) {
   const end = inp.dataset.end;
+  if (v.setPlace) {
+    const k = v.setPlace;
+    if (item.me && !state.gps) { if (state.gpsState === "off") enableLocation(); planMessage(tr("Waiting for your location… try again in a moment.", "En attente de votre position… réessayez dans un instant.")); return; }
+    const p = item.me ? { name: tr("Location saved", "Position enregistrée"), lat: state.gps[0], lon: state.gps[1] } : { name: item.name + (item.sub && !item.stop ? ", " + item.sub : ""), lat: item.lat, lon: item.lon };
+    Places.set(k, { name: p.name.slice(0, 120), lat: +(+p.lat).toFixed(6), lon: +(+p.lon).toFixed(6) });
+    inp.blur();
+    // straight on to the route there
+    delete v.setPlace; v.to = placeEnd(k, p);
+    render({ first: true });
+    return;
+  }
   v[end] = item.me ? ME : { name: item.name, lat: item.lat, lon: item.lon };
   inp.value = endLabel(v[end]);
   if (item.me && !state.gps && state.gpsState === "off") enableLocation();
@@ -1074,9 +1172,11 @@ function renderPlanResults(v) {
   box.innerHTML = opts.map((o, i) => {
     const r1 = o.legs.find((l) => l.mode !== "walk");
     const BEST = { fastest: tr("Fastest", "Le plus rapide"), earliest: tr("Earliest arrival", "Arrivée la plus tôt"), shortest: tr("Shortest trip", "Trajet le plus court") };
-    const tag = (o.best ? `<span class="tag ok">${BEST[o.best]}</span>` : "") + (o.walkOnly ? `<span class="tag sched">${tr("Walk only", "À pied")}</span>` : "");
+    const tag = (o.best ? `<span class="tag ok">${BEST[o.best]}</span>` : "") + (o.walkOnly ? `<span class="tag sched">${tr("Walk only", "À pied")}</span>` : "")
+      + (o.train ? `<span class="tag train">${tr("Next train", "Prochain train")}</span>` : "");
     const live = r1 && r1.live ? `<span class="src live">${RT_ICON}${tr("Live", "Direct")}</span>` : "";
-    return `<div class="opt press" data-o="${i}">
+    const head = o.train ? `<div class="list-title opt-train-title">${tr("By train", "En train")}</div>` : "";
+    return head + `<div class="opt press" data-o="${i}">
       <div class="opt-top"><span class="opt-dur">${durText(o.duration)}</span><span class="opt-times">${clock(o.leave)} – ${clock(o.arrive)}</span>${tag}</div>
       <div class="opt-legs">${legChips(o)}</div>
       <div class="opt-sub">${leaveText(o.leave)}${r1 ? ` · <span class="opt-stop">${STOP_ICON.replace('width="18" height="18"', 'width="13" height="13"')}${esc(r1.from.name)}</span>` : ""} · ${distText(o.walk_m)} ${tr("walking", "à pied")}${
