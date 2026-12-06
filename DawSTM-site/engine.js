@@ -910,7 +910,9 @@ const Engine = (() => {
             }
           }
           if (k === len - 1 || prev[i] === Infinity) continue;
-          const pp = par[r - 1].get(i);
+          let pr = r - 1;
+          while (pr > 0 && !par[pr].has(i)) pr--;
+          const pp = par[pr].get(i);
           const ready = prev[i] + (pp && pp.kind === "ride" ? SAME_STOP_XFER : 0);
           if (metro) {
             const m = metroBoard(p, k, ready, svcs, cancel);
@@ -940,6 +942,8 @@ const Engine = (() => {
     let r = res.r, i = res.i;
     legs.push({ mode: "walk", toDest: true, from: i, secs: res.w });
     while (true) {
+      // a stop's best time can carry over from an earlier round: its parent is stored in that round
+      while (r > 0 && !par[r].has(i)) r--;
       const pa = par[r].get(i);
       if (!pa) break;
       if (pa.kind === "access") { legs.push({ mode: "walk", fromOrigin: true, to: i, secs: pa.w }); break; }
@@ -951,6 +955,50 @@ const Engine = (() => {
     return legs;
   }
 
+  /* The forward search catches the first vehicle it can, which can mean waiting at a station for the
+   * connection. Walk the route backwards and take, for every leg but the last, the latest trip that
+   * still makes the next one: same arrival, less waiting, later departure. */
+  // latest trip of any line (not the timetable-less metro) going from stop bs to stop as and arriving by deadline;
+  // the same tracks can carry differently named lines (e.g. REM "A1" and "A4-A1")
+  function latestTrip(p0, bs, as, deadline, svcs, cancel) {
+    let best = null;
+    for (const [p, bPos] of stopPats[bs]) {
+      const t0 = A.patTripOff[p], t1 = A.patTripOff[p + 1];
+      if (t1 <= t0 || isMetroPat(p)) continue;
+      let aPos = -1;
+      for (let k = bPos + 1; k < A.patOff[p + 1] - A.patOff[p]; k++) if (A.patStops[A.patOff[p] + k] === as) { aPos = k; break; }
+      if (aPos < 0) continue;
+      for (const [shift, svc] of svcs) {
+        const x = deadline - shift;
+        for (let t = lowerBound(A.tripStart, t0, t1, x + 1) - 1; t >= t0; t--) {
+          if (A.tripStart[t] < x - 6 * 3600) break;
+          if (!svc[A.tripSvc[t]] || cancel.has(A.tripId[t]) || tTime(t, aPos) > x) continue;
+          const dep = tTime(t, bPos) + shift;
+          if (!best || dep > best.dep) best = { t, shift, dep, p, bPos, aPos };
+        }
+      }
+    }
+    return best;
+  }
+  function tighten(legs, svcs, cancel) {
+    let deadline = null;   // when we must be at the start of the following leg
+    for (let n = legs.length - 1; n >= 0; n--) {
+      const l = legs[n];
+      if (l.mode === "walk") { if (deadline != null) deadline -= l.secs + (l.fromOrigin || l.toDest ? 0 : XFER_PAD); continue; }
+      if (deadline != null) {
+        const ride = tTime(l.t, l.aPos) - tTime(l.t, l.bPos);
+        if (l.metro) l.board = Math.max(l.board, deadline - ride);
+        else {
+          const o = A.patOff[l.p];
+          const lt = latestTrip(l.p, A.patStops[o + l.bPos], A.patStops[o + l.aPos], deadline, svcs, cancel);
+          if (lt && lt.dep > tTime(l.t, l.bPos) + l.shift) Object.assign(l, { t: lt.t, shift: lt.shift, p: lt.p, bPos: lt.bPos, aPos: lt.aPos });
+        }
+      }
+      const boardAt = l.metro ? l.board - Math.round(l.gap / 2) : tTime(l.t, l.bPos) + l.shift;
+      deadline = boardAt - (legs[n - 1] && legs[n - 1].mode === "ride" ? SAME_STOP_XFER : 0);
+    }
+  }
+
   function plan(fromLat, fromLon, toLat, toLon, at) {
     if (!GRID) buildGrid();
     const t0 = at || now(), p = parts(t0), mid0 = midnight(p.y, p.m, p.d), tau0 = t0 - mid0;
@@ -960,30 +1008,33 @@ const Engine = (() => {
     const access = stopsNear(fromLat, fromLon, MAX_ACCESS).map(([i, d]) => [i, walkSecs(d)]);
     const egress = stopsNear(toLat, toLon, MAX_ACCESS).map(([i, d]) => [i, walkSecs(d)]);
     const opts = [];
-    const seen = new Set();
+    const seen = new Map();   // route signature -> option (the same trips found twice count once)
     const add = (res, par) => {
-      const legs = legsOf(res, par, mid0), sig = legs.filter((l) => l.mode === "ride").map((l) => l.p + ":" + l.bPos + ":" + l.aPos + ":" + (l.metro ? "" : l.t)).join("|");
-      if (seen.has(sig)) return null;
-      seen.add(sig);
+      const legs = legsOf(res, par, mid0);
+      if (!legs[0] || !legs[0].fromOrigin) return { o: null, dup: true };   // safety: must start where you are
+      tighten(legs, svcs, cancel);
+      const sig = legs.filter((l) => l.mode === "ride").map((l) => l.p + ":" + l.bPos + ":" + l.aPos + ":" + (l.metro ? "" : l.t)).join("|");
+      if (seen.has(sig)) return { o: seen.get(sig), dup: true };
       const o = journeyJson(legs, res.at, mid0, tau0, { fromLat, fromLon, toLat, toLon, svcs, cancel });
-      opts.push(o);
-      return o;
+      seen.set(sig, o); opts.push(o);
+      return { o, dup: false };
     };
     if (access.length && egress.length) {
-      const { results, par } = raptor(access, egress, tau0, svcs, cancel);
-      // keep the fastest route, plus ones with fewer changes that are not much slower
-      let firstFast = null;
-      for (const res of results.slice().reverse()) {
-        const o = add(res, par);
-        if (o && !firstFast) firstFast = o;
-      }
-      // a couple of later departures of the fastest kind of route, for choice
-      let next = firstFast;
-      for (let n = 0; n < 2 && next && next.legs.some((l) => l.mode !== "walk"); n++) {
-        const lv = next.leave - mid0 + 60;
-        const again = raptor(access, egress, lv, svcs, cancel);
-        const last = again.results[again.results.length - 1];
-        next = last ? add(last, again.par) : null;
+      /* Search every departure in the next 75 minutes (range search): run the planner from now, then from
+       * just after the earliest-arriving route leaves, and so on. The first run gives the EARLIEST ARRIVAL;
+       * a later departure on a faster vehicle can give the SHORTEST TRIP (less time on the way). Each run
+       * also returns routes with fewer changes. */
+      const WINDOW = 75 * 60, MAX_RUNS = 12;
+      let start = tau0;
+      for (let run = 0; run < MAX_RUNS && start <= tau0 + WINDOW; run++) {
+        const { results, par } = raptor(access, egress, start, svcs, cancel);
+        if (!results.length) break;
+        let fastest = null;
+        for (const res of results.slice().reverse()) { const a = add(res, par); if (!fastest) fastest = a; }
+        if (!fastest.o) { start += 300; continue; }
+        // next search starts just after this run's earliest route leaves (5 min later if nothing new turned up,
+        // e.g. metro routes, which can be boarded any time)
+        start = fastest.dup || fastest.o.legs.every((l) => l.mode === "walk") ? start + 300 : Math.max(start, fastest.o.leave - mid0) + 60;
       }
     }
     // walking the whole way is always on the table
@@ -993,12 +1044,33 @@ const Engine = (() => {
         legs: [{ mode: "walk", from: { lat: fromLat, lon: fromLon }, to: { lat: toLat, lon: toLon }, meters: Math.round(direct * DETOUR), secs: w,
           start: Math.round(t0), end: Math.round(t0 + w), toDest: true, fromOrigin: true }] });
     }
-    // drop routes that are slower AND have at least as many changes as another one
+    // drop a route when another leaves no earlier, arrives no later, with no more changes and about as much walking
     opts.sort((a, b) => a.arrive - b.arrive || b.leave - a.leave || a.transfers - b.transfers || a.walk_m - b.walk_m);
     const keep = opts.filter((o, i) => (o.walkOnly && o.duration <= 45 * 60) || !opts.some((k, j) => j !== i &&
       k.arrive <= o.arrive && k.leave >= o.leave && k.transfers <= o.transfers && k.walk_m <= o.walk_m + 300 &&
       (j < i || k.arrive < o.arrive || k.leave > o.leave)));
-    return { options: keep.slice(0, 5), at: Math.round(t0), direct_m: Math.round(direct) };
+    if (!keep.length) return { options: [], at: Math.round(t0), direct_m: Math.round(direct) };
+    // the two "best" routes always come first and are labelled:
+    //   earliest arrival (you get there first) and shortest trip (least time between leaving and arriving).
+    //   When one route is both, it is simply the fastest.
+    const earliest = keep.reduce((b, o) => (o.arrive < b.arrive || (o.arrive === b.arrive && o.duration < b.duration) ? o : b));
+    const shortest = keep.reduce((b, o) => (o.duration < b.duration || (o.duration === b.duration && o.arrive < b.arrive) ? o : b));
+    // a shortest trip that saves under a minute over the earliest arrival isn't worth a separate pick
+    const sameish = shortest === earliest || earliest.duration - shortest.duration < 60;
+    earliest.best = sameish ? "fastest" : "earliest";
+    if (!sameish) shortest.best = "shortest";
+    // other choices: skip ones that take far longer than the shortest trip (e.g. a much later, slower train)
+    const rest = keep.filter((o) => o !== earliest && (sameish || o !== shortest) && o.duration <= shortest.duration * 1.5 + 20 * 60);
+    // a metro-only route can be taken any time, so a "later departure" of it is no extra choice
+    const lineSig = (o) => o.legs.filter((l) => l.mode !== "walk").map((l) => l.route.route_id + ":" + l.from.stop_id + ":" + l.to.stop_id).join("|");
+    const shown = [earliest, ...(sameish ? [] : [shortest])], sigs = new Set(shown.map(lineSig));
+    for (const o of rest) {
+      const rides = o.legs.filter((l) => l.mode !== "walk"), sig = lineSig(o);
+      if (rides.length && rides.every((l) => l.mode === "metro") && sigs.has(sig)) continue;
+      sigs.add(sig); shown.push(o);
+    }
+    const options = shown.slice(0, 6);
+    return { options, at: Math.round(t0), direct_m: Math.round(direct) };
   }
 
   function journeyJson(legs, arriveTau, mid0, tau0, ends) {
@@ -1046,6 +1118,12 @@ const Engine = (() => {
         from: pt(A.patStops[o + l.bPos]), to: pt(A.patStops[o + l.aPos]), stops: l.aPos - l.bPos, path,
         dep: Math.round(mid0 + dep), arr: Math.round(mid0 + arrv), ride_secs: ride, ...leg });
       clock = arrv;
+    }
+    for (let n = out.length - 1; n > 0; n--) {
+      const a = out[n - 1], b = out[n];
+      if (a.mode === "walk" || b.mode === "walk" || a.route.route_id !== b.route.route_id || a.direction_id !== b.direction_id || a.to.stop_id !== b.from.stop_id) continue;
+      out.splice(n - 1, 2, { ...a, to: b.to, arr: b.arr, stops: a.stops + b.stops, path: [...a.path, ...b.path.slice(1)],
+        ride_secs: b.arr - a.dep - (a.wait || 0) });
     }
     const rides = out.filter((x) => x.mode !== "walk");
     const leave = out[0].start ?? out[0].dep, arrive = Math.round(mid0 + arriveTau);

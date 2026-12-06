@@ -1071,10 +1071,10 @@ function renderPlanResults(v) {
     box.innerHTML = `<div class="empty small">${tr("No route found. Try another time or a nearby address.", "Aucun trajet trouvé. Essayez une autre heure ou une adresse voisine.")}</div>`;
     return;
   }
-  const fastest = Math.min(...opts.map((o) => o.arrive));
   box.innerHTML = opts.map((o, i) => {
     const r1 = o.legs.find((l) => l.mode !== "walk");
-    const tag = o.walkOnly ? `<span class="tag sched">${tr("Walk only", "À pied")}</span>` : o.arrive === fastest ? `<span class="tag ok">${tr("Fastest", "Le plus rapide")}</span>` : "";
+    const BEST = { fastest: tr("Fastest", "Le plus rapide"), earliest: tr("Earliest arrival", "Arrivée la plus tôt"), shortest: tr("Shortest trip", "Trajet le plus court") };
+    const tag = (o.best ? `<span class="tag ok">${BEST[o.best]}</span>` : "") + (o.walkOnly ? `<span class="tag sched">${tr("Walk only", "À pied")}</span>` : "");
     const live = r1 && r1.live ? `<span class="src live">${RT_ICON}${tr("Live", "Direct")}</span>` : "";
     return `<div class="opt press" data-o="${i}">
       <div class="opt-top"><span class="opt-dur">${durText(o.duration)}</span><span class="opt-times">${clock(o.leave)} – ${clock(o.arrive)}</span>${tag}</div>

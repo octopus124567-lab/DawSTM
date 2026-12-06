@@ -770,7 +770,7 @@ html.dark .fab { background: var(--black); box-shadow: 0 0 0 1px var(--line), 0 
 .opt-top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .opt-dur { font-size: 21px; font-weight: 800; letter-spacing: -.4px; }
 .opt-times { color: var(--ink-2); font-size: 14px; font-weight: 600; }
-.opt-top .tag { margin-left: auto; }
+.opt-top .opt-times + .tag { margin-left: auto; }
 .opt-legs { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin: 7px 0 5px; }
 .lg { display: inline-flex; align-items: center; gap: 1px; color: var(--ink-2); font-size: 13px; }
 .lg b { font-weight: 700; }
