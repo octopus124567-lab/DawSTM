@@ -236,7 +236,7 @@ const Engine = (() => {
   function apiKey() { return localStorage.getItem("stmKey") || window.DAWSTM_KEY || ""; }
   /* Live data comes from the Prochain Arrêt relay (a Cloudflare Worker holding one STM key), so
    * nobody needs their own key. A personal key, if one is saved, still goes straight to STM. */
-  const RELAY_URL = "";   // set once the Worker is deployed, e.g. "https://prochain-arret.NAME.workers.dev"
+  const RELAY_URL = "https://prochain-arret.prochainarret.workers.dev";   // the Cloudflare Worker in relay/
   const relayURL = () => (localStorage.getItem("paRelay") || window.PA_RELAY || RELAY_URL).replace(/\/$/, "");
   const liveSource = () => (apiKey() ? "key" : relayURL() ? "relay" : null);
   function liveFetch(path, stmUrl) {
