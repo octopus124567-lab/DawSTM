@@ -872,12 +872,32 @@ const Engine = (() => {
     }
     return best;
   }
+  /* A metro line's trips are filed under several patterns (short turns, depot runs...), so the time between
+   * trains has to count every pattern of the same line and direction at that platform, not just one. */
+  const sibCache = new Map();
+  function metroSiblings(p, k) {
+    const key = p * 512 + k;
+    let s = sibCache.get(key);
+    if (!s) {
+      const t0 = A.patTripOff[p], si = A.patStops[A.patOff[p] + k];
+      s = stopPats[si].filter(([q, pos]) => A.patTripOff[q + 1] > A.patTripOff[q] && pos < A.patOff[q + 1] - A.patOff[q] - 1 &&
+        A.tripRoute[A.patTripOff[q]] === A.tripRoute[t0] && A.tripDir[A.patTripOff[q]] === A.tripDir[t0]);
+      sibCache.set(key, s);
+    }
+    return s;
+  }
+  // next departure of the line (any of its patterns) from that platform at or after tau
+  function nextMetroDep(p, k, tau, svcs, cancel) {
+    let best = Infinity;
+    for (const [q, pos] of metroSiblings(p, k)) { const e = earliestTrip(q, pos, tau, svcs, cancel); if (e && e.dep < best) best = e.dep; }
+    return best;
+  }
   // metro: expected boarding time = arrival + half the gap between trains (only while trains run)
   function metroBoard(p, k, tau, svcs, cancel) {
-    const a = earliestTrip(p, k, tau, svcs, cancel);
-    if (!a || a.dep - tau > 1800) return null;
-    const b = earliestTrip(p, k, a.dep + 1, svcs, cancel);
-    const gap = Math.min(1200, Math.max(120, b ? b.dep - a.dep : 600));
+    const a = earliestTrip(p, k, tau, svcs, cancel), first = nextMetroDep(p, k, tau, svcs, cancel);
+    if (!a || first - tau > 1800) return null;
+    const second = nextMetroDep(p, k, first + 1, svcs, cancel);
+    const gap = Math.min(1200, Math.max(120, second < Infinity ? second - first : 600));
     return { ...a, board: tau + Math.round(gap / 2), gap };
   }
 
@@ -924,7 +944,9 @@ const Engine = (() => {
           const ready = prev[i] + (pp && pp.kind === "ride" ? SAME_STOP_XFER : 0);
           if (metro) {
             const m = metroBoard(p, k, ready, svcs, cancel);
-            if (m && (!trip || m.board - tTime(m.t, k) < base)) { trip = m; bPos = k; base = m.board - tTime(m.t, k); }
+            // board here if it puts you on a train sooner than staying on the one you're on would have you here
+            // (compare times at this station: each train's own timetable offset means nothing across trains)
+            if (m && (!trip || m.board < base + tTime(trip.t, k))) { trip = m; bPos = k; base = m.board - tTime(m.t, k); }
           } else if (!trip || ready < tTime(trip.t, k) + trip.shift) {
             const e = earliestTrip(p, k, ready, svcs, cancel);
             if (e && (!trip || e.dep < tTime(trip.t, k) + trip.shift)) { trip = e; bPos = k; }
@@ -1024,6 +1046,7 @@ const Engine = (() => {
     const add = (res, par) => {
       const legs = legsOf(res, par, mid0);
       if (!legs[0] || !legs[0].fromOrigin) return { o: null, dup: true };   // safety: must start where you are
+      if (!legs.some((l) => l.mode === "ride")) return { o: null, dup: true };   // walking past a stop isn't transit (walk-only is added below)
       tighten(legs, svcs, cancel);
       const sig = legs.filter((l) => l.mode === "ride").map((l) => l.p + ":" + l.bPos + ":" + l.aPos + ":" + (l.metro ? "" : l.t)).join("|");
       if (seen.has(sig)) return { o: seen.get(sig), dup: true };
@@ -1083,13 +1106,13 @@ const Engine = (() => {
     }
     const options = shown.slice(0, 6);
     // last in the list: the next route that takes an exo train, when none of the above does
-    // (only if it isn't absurdly slow next to the shortest trip)
+    // (only when it is a real alternative: at most 1.5 x the shortest trip + 15 min, not a detour to ride a train)
     const usesTrain = (o) => o.legs.some((l) => l.mode === "train");
     if (access.length && egress.length && !options.some(usesTrain)) {
       const { results, par } = raptor(access, egress, tau0, svcs, cancel, true);
       const res = results[results.length - 1];
       const a = res && add(res, par);
-      if (a && a.o && usesTrain(a.o) && a.o.duration <= shortest.duration * 2 + 30 * 60 && !options.includes(a.o)) {
+      if (a && a.o && usesTrain(a.o) && a.o.duration <= shortest.duration * 1.5 + 15 * 60 && !options.includes(a.o)) {
         a.o.train = true; options.push(a.o);
       }
     }
@@ -1156,10 +1179,10 @@ const Engine = (() => {
   // metro: gap between trains around a time, as a [min, max] range in minutes
   function freqAt(p, k, tau, svcs, cancel) {
     const gaps = [];
-    let e = earliestTrip(p, k, tau - 900, svcs, cancel);
-    for (let n = 0; e && n < 6; n++) {
-      const nx = earliestTrip(p, k, e.dep + 1, svcs, cancel);
-      if (nx) gaps.push((nx.dep - e.dep) / 60);
+    let e = nextMetroDep(p, k, tau - 900, svcs, cancel);
+    for (let n = 0; e < Infinity && n < 6; n++) {
+      const nx = nextMetroDep(p, k, e + 1, svcs, cancel);
+      if (nx < Infinity && nx - e <= 1800) gaps.push((nx - e) / 60);   // not the overnight break
       e = nx;
     }
     if (!gaps.length) return null;
@@ -1183,8 +1206,9 @@ const Engine = (() => {
       return { name, sub, lat, lon, addr: !p.name };
     }).sort((a, b) => (/^\d/.test(q) ? b.addr - a.addr : 0))   // typed a street number: the plain address first
       .filter((x, i, all) => x.name && x.lat > 45.0 && x.lat < 46.2 && x.lon > -74.6 && x.lon < -72.9 &&
-      // the same place listed twice (or several shops at one address): keep the first
-      !all.slice(0, i).some((y) => y.name === x.name || haversine(x.lat, x.lon, y.lat, y.lon) < 25));
+      // the same place listed twice (or several shops at one address): keep the first;
+      // a chain's other branches (same name, elsewhere) stay
+      !all.slice(0, i).some((y) => haversine(x.lat, x.lon, y.lat, y.lon) < (y.name === x.name ? 300 : 25)));
   }
 
   /* drop-in replacement for the old fetch("/api/...") */

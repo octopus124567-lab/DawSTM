@@ -819,3 +819,4 @@ html.dark .fab { background: var(--black); box-shadow: 0 0 0 1px var(--line), 0 
 .plan-when select option { color: #111; }
 .tag.train { background: var(--sky); color: var(--ink); }
 .opt-train-title { margin-top: 14px; }
+.sug-note { border-top: 0; border-bottom: 1px solid var(--hair); color: var(--ink-2); font-weight: 600; }

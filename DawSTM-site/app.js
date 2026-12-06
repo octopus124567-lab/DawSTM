@@ -1076,6 +1076,30 @@ function wirePlanInput(v, inp) {
     if (e.key === "Escape") inp.blur();
   });
 }
+/* address search, made forgiving: when nothing matches the whole text (e.g. a shop the map doesn't know,
+ * plus its town), try it with a word left out and say the results are only close. Results matching more of
+ * the typed words come first, then the ones nearest to you (worked out here: your position isn't sent). */
+const foldText = (x) => x.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+async function findPlaces(text) {
+  const words = text.split(/\s+/).filter(Boolean);
+  let geo = await Engine.geocode(text, LANG), loose = false;
+  if (!geo.length && words.length >= 2) {
+    loose = true;
+    const tries = [words.slice(0, -1).join(" "), words.slice(1).join(" ")];
+    if (words.length > 2) tries.push(words[0], words[words.length - 1]);
+    const all = (await Promise.all(tries.map((q) => Engine.geocode(q, LANG).catch(() => [])))).flat();
+    geo = all.filter((x, i) => !all.slice(0, i).some((y) => distM([x.lat, x.lon], [y.lat, y.lon]) < (y.name === x.name ? 300 : 25)));
+  }
+  const ws = words.map(foldText).filter((w) => w.length > 1);
+  geo.forEach((g, i) => {
+    const h = foldText(g.name + " " + g.sub);
+    g.score = ws.filter((w) => h.includes(w)).length;
+    g.dist = state.gps ? distM(state.gps, [g.lat, g.lon]) : 0;
+    g.order = i;
+  });
+  geo.sort((a, b) => b.score - a.score || (state.gps && b.score === a.score && loose ? a.dist - b.dist : 0) || a.order - b.order);
+  return { geo, loose };
+}
 async function suggest(v, inp, text) {
   const box = $("#plan-sugg"), end = inp.dataset.end, seq = ++sugSeq;
   if (!box) return;
@@ -1083,7 +1107,7 @@ async function suggest(v, inp, text) {
   if (end === "from" || !text) items.push({ me: true, name: tr("My location", "Ma position"), sub: state.gps ? "" : tr("Turns on location", "Active la localisation") });
   const draw = (geoNote = "") => {
     if (seq !== sugSeq || !box.isConnected) return;
-    box.innerHTML = items.map((x, i) => `<button class="sug press" data-i="${i}">
+    box.innerHTML = items.map((x, i) => x.note ? `<div class="sug-wait sug-note">${esc(x.note)}</div>` : `<button class="sug press" data-i="${i}">
       <span class="sug-ico">${x.me ? `<svg viewBox="0 0 24 24" width="16" height="16"><path d="M20.5 3.5L3.8 10.4c-.8.3-.7 1.4.1 1.6l6.6 1.5 1.5 6.6c.2.8 1.3.9 1.6.1L20.5 3.5z" fill="currentColor"/></svg>` : x.stop ? STOP_ICON : `<svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 21s-6.5-5.7-6.5-11a6.5 6.5 0 0 1 13 0c0 5.3-6.5 11-6.5 11z" fill="none" stroke="currentColor" stroke-width="2"/></svg>`}</span>
       <span class="sug-txt"><b>${esc(x.name)}</b>${x.sub ? `<small>${esc(x.sub)}</small>` : ""}</span></button>`).join("") + geoNote;
     box.querySelectorAll(".sug").forEach((b) => {
@@ -1100,10 +1124,13 @@ async function suggest(v, inp, text) {
   draw(text.length >= 3 ? `<div class="sug-wait">${tr("Searching addresses…", "Recherche d'adresses…")}</div>` : "");
   if (text.length < 3) return;
   try {
-    const geo = await Engine.geocode(text, LANG);
+    const { geo, loose } = await findPlaces(text);
     if (seq !== sugSeq) return;
-    items.splice(items.length, 0, ...geo.slice(0, 6));
-    draw(geo.length || items.length ? "" : `<div class="sug-wait">${tr("No match in the Montréal area.", "Aucun résultat dans la région de Montréal.")}</div>`);
+    if (loose && geo.length) items.push({ note: tr(`No exact match for “${text}”. Closest results:`, `Aucun résultat exact pour « ${text} ». Résultats proches :`) });
+    items.splice(items.length, 0, ...geo.slice(0, 7));
+    const tip = /\d/.test(text) ? "" : tr("Can't find it? Type the street address: not every business is on the map yet.",
+      "Introuvable? Entrez l'adresse : certains commerces ne sont pas encore sur la carte.");
+    draw(`<div class="sug-wait">${geo.length || items.length ? tip : tr("No match in the Montréal area.", "Aucun résultat dans la région de Montréal.") + " " + tip}</div>`);
   } catch {
     draw(`<div class="sug-wait">${tr("Address search isn't available right now; stops and stations still work.", "La recherche d'adresses est indisponible pour l'instant; les arrêts et stations fonctionnent.")}</div>`);
   }
