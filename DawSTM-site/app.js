@@ -1020,15 +1020,16 @@ async function loadStatus() {
 function keyDialog(firstRun = false) {
   $("#about").innerHTML = `<button class="icon-btn close press" onclick="this.closest('dialog').close()">✕</button>
     <h3>${firstRun ? "Bienvenue · Welcome to Prochain Arrêt" : "STM API key"}</h3>
-    <p>Live bus positions come straight from the STM's open-data feed, which needs a free personal key.
-    It's saved only on this device.</p>
+    <p>Live bus positions normally come from Prochain Arrêt's shared feed, so no key is needed.
+    If you have your own free STM key you can use it instead; it's saved only on this device.
+    Leave the box empty and save to go back to the shared feed.</p>
     <p>1. Get a key from the <a href="https://www.stm.info/en/node/529" target="_blank" rel="noopener">STM developer portal</a>
     (sign up → create an application → subscribe to GTFS-realtime).<br>2. Paste it here:</p>
     <form id="keyform" class="keyform">
       <input id="keyin" autocomplete="off" spellcheck="false" placeholder="Paste your STM API key">
       <button class="press">Save</button>
     </form>
-    <p style="font-size:12px">Without a key the app still works with timetables only.</p>`;
+    <p style="font-size:12px">Without live data the app still works with timetables only.</p>`;
   $("#keyin").value = Engine.apiKey();
   $("#keyform").onsubmit = (e) => {
     e.preventDefault();
@@ -1073,12 +1074,13 @@ $("#status").onclick = () => {
       : `A neural network trained on ${m ? m.days : "?"} days of recorded positions predicts how that delay changes by the time it reaches your stop.`}</p>
     <p>Metro has no live feed, so trains are placed using the timetable.</p>
     ${table}
-    <p style="font-size:12px">Feed: ${s.realtime_error ? esc(s.realtime_error) : `${s.vehicles ?? 0} vehicles, ${s.realtime_age ?? "?"}s old`}
+    <p style="font-size:12px">Live data: ${s.live_source === "relay" ? "shared Prochain Arrêt feed (no key needed)" : "your own STM key"}.
+    Feed: ${s.realtime_error ? esc(s.realtime_error) : `${s.vehicles ?? 0} vehicles, ${s.realtime_age ?? "?"}s old`}
     · Timetable valid until ${esc(s.feed_end)}.</p>
     <p style="font-size:12px">Disruptions: ${s.disruptions_age == null ? "not loaded yet" :
       `${s.skipped_stops} stops being skipped, ${s.canceled_trips} trips cancelled (updated ${Math.round(s.disruptions_age / 60)} min ago)`}${
-      s.service_alerts == null ? ". STM service messages need the “i3” subscription on your API key." : `, ${s.service_alerts} STM stop notices`}.</p>
-    <p><button id="chg-key" class="ghost press">Change API key</button></p>`;
+      s.service_alerts == null ? ". STM written stop notices aren't available on this feed." : `, ${s.service_alerts} STM stop notices`}.</p>
+    <p><button id="chg-key" class="ghost press">${s.live_source === "key" ? "Change API key" : "Use my own STM key (optional)"}</button></p>`;
   $("#chg-key").onclick = () => keyDialog();
   $("#about").showModal();
 };
@@ -1095,7 +1097,7 @@ $("#status").onclick = () => {
   startGPS();
   render({ first: true });
   loadVehicles(); loadStatus();
-  if (!Engine.apiKey()) keyDialog(true);
+  if (!Engine.liveSource()) keyDialog(true);   // only if there's no shared feed configured
   setInterval(loadVehicles, 12000);
   setInterval(loadStatus, 20000);
   setInterval(applyTheme, 60000);   // sunrise / sunset

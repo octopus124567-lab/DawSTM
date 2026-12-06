@@ -1,0 +1,4 @@
+# local test secrets (your STM key) and wrangler's working files
+.dev.vars
+.wrangler/
+node_modules/

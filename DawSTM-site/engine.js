@@ -5,7 +5,7 @@
  *   data/timetable.bin  all current trips (pattern + timing profile encoding)
  *   data/model.json     delay model weights
  * Live data: STM GTFS-realtime vehiclePositions + tripUpdates (skipped stops, cancelled trips),
- * fetched straight from api.stm.info.
+ * fetched from the Prochain Arrêt relay (or straight from api.stm.info with a personal key).
  */
 const Engine = (() => {
   const TZ = "America/Montreal";
@@ -234,6 +234,16 @@ const Engine = (() => {
   let pollTimer = null;
 
   function apiKey() { return localStorage.getItem("stmKey") || window.DAWSTM_KEY || ""; }
+  /* Live data comes from the Prochain Arrêt relay (a Cloudflare Worker holding one STM key), so
+   * nobody needs their own key. A personal key, if one is saved, still goes straight to STM. */
+  const RELAY_URL = "";   // set once the Worker is deployed, e.g. "https://prochain-arret.NAME.workers.dev"
+  const relayURL = () => (localStorage.getItem("paRelay") || window.PA_RELAY || RELAY_URL).replace(/\/$/, "");
+  const liveSource = () => (apiKey() ? "key" : relayURL() ? "relay" : null);
+  function liveFetch(path, stmUrl) {
+    const key = apiKey();
+    if (key) return fetch(stmUrl, { headers: { apiKey: key }, cache: "no-store" });
+    return fetch(relayURL() + path, { cache: "no-store" });
+  }
   function setKey(k) { localStorage.setItem("stmKey", k.trim()); RT.error = null; DIS.i3 = true; poll(); pollDisruptions(true); }
 
   /* ------------------------------------------------------------ disruptions: skipped stops, cancelled trips, alerts
@@ -244,17 +254,16 @@ const Engine = (() => {
   const DIS_MS = 4 * 60000;   // the trip feed is ~1.3 MB, so not every 20 s
   const DIS = { skips: new Map(), canceled: new Set(), alerts: [], updated: 0, busy: false, i3: true };
   async function pollDisruptions(force = false) {
-    const key = apiKey();
-    if (!key || DIS.busy || (!force && now() - DIS.updated < DIS_MS / 1000)) return;
+    if (!liveSource() || DIS.busy || (!force && now() - DIS.updated < DIS_MS / 1000)) return;
     DIS.busy = true;
     try {
-      const r = await fetch(TU_FEED, { headers: { apiKey: key }, cache: "no-store" });
+      const r = await liveFetch("/trips", TU_FEED);
       if (r.ok) {
         const { skips, canceled } = decodeTripUpdates(new Uint8Array(await r.arrayBuffer()));
         DIS.skips = skips; DIS.canceled = canceled; DIS.updated = now();
       }
       if (DIS.i3) {
-        const a = await fetch(I3_FEED, { headers: { apiKey: key }, cache: "no-store" }).catch(() => null);
+        const a = await liveFetch("/alerts", I3_FEED).catch(() => null);
         if (!a || a.status === 400 || a.status === 401 || a.status === 403) DIS.i3 = false;   // key not subscribed
         else if (a.ok) DIS.alerts = parseAlerts(await a.json());
       }
@@ -373,11 +382,11 @@ const Engine = (() => {
     tick();
   }
   async function poll() {
-    const key = apiKey();
-    if (!key) { RT.error = "no-key"; return; }
+    const src = liveSource();
+    if (!src) { RT.error = "no-key"; return; }
     try {
-      const r = await fetch(FEED, { headers: { apiKey: key }, cache: "no-store" });
-      if (r.status === 401 || r.status === 403) throw new Error("STM rejected the API key");
+      const r = await liveFetch("/vehicles", FEED);
+      if (r.status === 401 || r.status === 403) throw new Error(src === "key" ? "STM rejected the API key" : "Live relay refused the request");
       if (!r.ok) throw new Error(`STM feed HTTP ${r.status}`);
       const veh = decodeVehicles(new Uint8Array(await r.arrayBuffer()));
       for (const v of veh) estimate(v);
@@ -759,7 +768,7 @@ const Engine = (() => {
 
   function status() {
     return { realtime_age: RT.updated ? Math.round(now() - RT.updated) : null,
-      realtime_error: RT.error, vehicles: RT.vehicles.size, trip_updates: 0, has_key: !!apiKey(),
+      realtime_error: RT.error, vehicles: RT.vehicles.size, trip_updates: 0, has_key: !!liveSource(), live_source: liveSource(),
       model_loaded: true, model_metrics: M.metrics, model_version: M.v2 ? 2 : 1, model_method: M.method,
       model_days: M.days, model_test_pairs: M.test_pairs, data_built: S.built, feed_end: S.feed_end,
       feed_ends: S.feed_ends || {}, disruptions_age: DIS.updated ? Math.round(now() - DIS.updated) : null,
@@ -793,5 +802,5 @@ const Engine = (() => {
     throw new Error("404 " + path);
   }
 
-  return { load, api, setKey, apiKey, poll, pollDisruptions, _predict: predict, _features: features };
+  return { load, api, setKey, apiKey, liveSource, poll, pollDisruptions, _predict: predict, _features: features };
 })();

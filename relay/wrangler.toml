@@ -1,0 +1,9 @@
+# Cloudflare Worker config for the Prochain Arrêt relay.
+# Deploy:  npx wrangler deploy        Key:  npx wrangler secret put STM_KEY
+name = "prochain-arret"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+# pages allowed to use the relay (comma separated)
+ALLOWED_ORIGINS = "https://octopus124567-lab.github.io,http://localhost:5058"
