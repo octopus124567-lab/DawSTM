@@ -703,3 +703,32 @@ html.dark .fab { background: var(--black); box-shadow: 0 0 0 1px var(--line), 0 
 .leaflet-control-attribution a[href="legal.html"] { font-weight: 600; }
 .up-time .big.freq, .dep .times .big.freq { font-size: 19px; letter-spacing: -.5px; }
 .up-time .big.freq small:first-child, .dep .times .big.freq small:first-child { display: block; margin: 0 0 -2px; }
+
+/* ================================================================ v12: welcome screen, language switch */
+#welcome { position: fixed; inset: 0; z-index: 3000; background: var(--bg); color: var(--ink);
+  display: flex; align-items: center; justify-content: center; overflow-y: auto;
+  padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
+  transition: opacity .3s var(--ease), transform .3s var(--ease); }
+#welcome.out { opacity: 0; transform: scale(1.02); pointer-events: none; }
+.wel-card { width: 100%; max-width: 420px; display: flex; flex-direction: column; align-items: center; text-align: center; }
+.wel-logo { width: 64px; height: 64px; margin-bottom: 14px; }
+#welcome h1 { font-size: 30px; margin: 0; letter-spacing: -.5px; }
+.wel-brand { color: var(--ink-2); font-size: 15px; margin: 2px 0 20px; }
+.lang-seg { display: inline-flex; border: 1.5px solid var(--line); border-radius: 12px; padding: 3px; gap: 3px; }
+.lang-seg button { border: 0; background: transparent; color: var(--ink); font: inherit; font-weight: 600;
+  padding: 9px 18px; border-radius: 9px; cursor: pointer; }
+.lang-seg button.on { background: var(--orange); color: var(--black); }
+.wel-lang button { padding: 11px 26px; font-size: 16px; }
+.wel-sum { list-style: none; padding: 0; margin: 24px 0 18px; text-align: left; display: grid; gap: 12px; width: 100%; }
+.wel-sum li { display: grid; gap: 2px; padding-left: 14px; border-left: 3px solid var(--orange); }
+.wel-sum b { font-size: 15px; }
+.wel-sum span { color: var(--ink-2); font-size: 14px; line-height: 1.4; }
+.wel-agree { display: flex; gap: 10px; align-items: flex-start; text-align: left; font-size: 14px; line-height: 1.4;
+  padding: 12px; border-radius: 12px; background: var(--chip); width: 100%; box-sizing: border-box; cursor: pointer; }
+.wel-agree input { width: 20px; height: 20px; margin: 0; flex: none; accent-color: var(--orange); }
+.wel-agree a { color: inherit; font-weight: 700; }
+.wel-go { margin-top: 16px; width: 100%; border: 0; border-radius: 12px; padding: 14px; font: inherit; font-size: 17px;
+  font-weight: 700; background: var(--orange); color: var(--black); cursor: pointer; }
+.wel-go:disabled { opacity: .35; cursor: default; }
+.lang-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin: 14px 0 4px; font-size: 14px; font-weight: 600; }

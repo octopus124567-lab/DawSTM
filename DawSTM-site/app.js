@@ -8,6 +8,26 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 let bootAt = Date.now();
 
+/* ---------------------------------------------------------------- language (Français / English)
+ * Picked on the welcome screen (or in the status panel); until then it follows the browser. */
+const LANG = (() => {
+  const s = localStorage.getItem("paLang");
+  return s === "fr" || s === "en" ? s : (navigator.language || "").toLowerCase().startsWith("fr") ? "fr" : "en";
+})();
+const tr = (en, fr) => (LANG === "fr" ? fr : en);
+function setLang(l) { localStorage.setItem("paLang", l); if (l !== LANG) location.reload(); }
+document.documentElement.lang = LANG;
+// the page's own fixed text
+$("#q").placeholder = tr("Search lines, stops, stations", "Lignes, arrêts, stations");
+$("#cancel").textContent = tr("Cancel", "Annuler");
+for (const [sel, en, fr] of [["#back", "Back", "Retour"], ["#locate", "Use my location", "Utiliser ma position"]]) {
+  $(sel).title = tr(en, fr); $(sel).setAttribute("aria-label", tr(en, fr));
+}
+$("#grab").title = tr("Drag to resize", "Glisser pour redimensionner");
+$("#status").title = tr("Live feed and model status", "État du flux en direct et du modèle");
+$("#status span").textContent = tr("Connecting…", "Connexion…");
+const CLOSE_BTN = `<button class="icon-btn close press" aria-label="${tr("Close", "Fermer")}">✕</button>`;
+
 const state = {
   gps: null, gpsState: "pending", lastNearby: null,
   view: null, stack: [], vehicles: { buses: [], metro: [], routes: {} },
@@ -21,7 +41,8 @@ document.addEventListener("touchstart", () => {}, { passive: true });
 const map = L.map("map", { zoomControl: false, zoomSnap: 0.25 }).setView(DEFAULT_LOC, 13);
 map.attributionControl.setPrefix(false);
 // data licences (CC BY 4.0) need the sources named; STM's terms also ask that unofficial apps say so
-const DATA_CREDIT = 'Data: STM, exo, REM · <a href="legal.html">Unofficial app · Legal</a>';
+const DATA_CREDIT = tr('Data: STM, exo, REM · <a href="legal.html">Unofficial app · Legal</a>',
+  'Données : STM, exo, REM · <a href="legal.html">Appli non officielle · Mentions légales</a>');
 
 /* ---------------------------------------------------------------- light / dark from the sun
  * Dark once the sun is below the horizon where you are (sunset to sunrise), light while it's up.
@@ -247,7 +268,7 @@ function showStops() {
 
 /* ---------------------------------------------------------------- helpers */
 const isRail = (r) => r && r.type !== "bus";
-const KIND_LABEL = { metro: "Metro", rem: "REM", train: "exo train", bus: "Bus" };
+const KIND_LABEL = { metro: tr("Metro", "Métro"), rem: "REM", train: tr("exo train", "Train exo"), bus: "Bus" };
 function badge(r, sm = false) {
   if (!r) return "";
   return `<span class="badge ${isRail(r) ? r.type : ""} ${sm ? "sm" : ""}"
@@ -272,40 +293,40 @@ const here = () => state.gps || DEFAULT_LOC;
 
 function delayClass(d) { return d == null ? "" : d >= 5 ? "vlate" : d >= 1.5 ? "late" : ""; }
 // metro: how often trains run (STM's terms don't allow metro timetable countdowns)
-const freqText = (d) => (d.freq ? (d.freq[0] === d.freq[1] ? `every ${d.freq[0]} min` : `every ${d.freq[0]}–${d.freq[1]} min`) : "few trains now");
+const freqText = (d) => (d.freq ? `${tr("every", "aux")} ${d.freq[0] === d.freq[1] ? d.freq[0] : `${d.freq[0]}–${d.freq[1]}`} min` : tr("few trains now", "peu de trains"));
 function bigTime(d) {
   if (d.source === "frequency") {
-    return d.freq ? `<div class="big freq"><small>every</small>${d.freq[0] === d.freq[1] ? d.freq[0] : `${d.freq[0]}–${d.freq[1]}`}<small>min</small></div>`
-      : `<div class="big freq" style="font-size:16px">few trains</div>`;
+    return d.freq ? `<div class="big freq"><small>${tr("every", "aux")}</small>${d.freq[0] === d.freq[1] ? d.freq[0] : `${d.freq[0]}–${d.freq[1]}`}<small>min</small></div>`
+      : `<div class="big freq" style="font-size:16px">${tr("few trains", "peu de trains")}</div>`;
   }
   const m = minsTo(d.eta);
   const cls = isRT(d) ? `rt ${delayClass(d.delay_min)}` : "";
   const ico = isRT(d) ? RT_ICON : "";
-  if (m <= 0) return `<div class="big ${cls}">Now${ico}</div>`;
+  if (m <= 0) return `<div class="big ${cls}">${tr("Now", "Maint.")}${ico}</div>`;
   if (m >= 60) return `<div class="big ${cls}" style="font-size:20px">${clock(d.eta)}${ico}</div>`;
   return `<div class="big ${cls}">${m}<small>min</small>${ico}</div>`;
 }
 function delayTag(d) {
   if (!isRT(d)) {
     if (d.typical_delay != null && d.typical_delay >= 1)
-      return `<span class="tag sched" title="Median delay for this line at this hour">usually +${Math.round(d.typical_delay)} min</span>`;
+      return `<span class="tag sched" title="${tr("Median delay for this line at this hour", "Retard médian de cette ligne à cette heure")}">${tr("usually", "souvent")} +${Math.round(d.typical_delay)} min</span>`;
     return "";
   }
   const x = d.delay_min ?? 0;
-  if (x <= -1) return `<span class="tag early">${Math.round(-x)} min early</span>`;
-  if (x < 1.5) return `<span class="tag ok">On time</span>`;
-  return `<span class="tag ${x >= 5 ? "vlate" : "late"}">${Math.round(x)} min late</span>`;
+  if (x <= -1) return `<span class="tag early">${Math.round(-x)} ${tr("min early", "min d'avance")}</span>`;
+  if (x < 1.5) return `<span class="tag ok">${tr("On time", "À l'heure")}</span>`;
+  return `<span class="tag ${x >= 5 ? "vlate" : "late"}">${Math.round(x)} ${tr("min late", "min de retard")}</span>`;
 }
 function sourceChip(d) {
-  if (d.source === "frequency") return `<span class="src sched" title="Approximate train frequency">Frequency</span>`;
+  if (d.source === "frequency") return `<span class="src sched" title="${tr("Approximate train frequency", "Fréquence approximative des trains")}">${tr("Frequency", "Fréquence")}</span>`;
   return isRT(d)
-    ? `<span class="src live" title="Predicted from the bus's live GPS position">${RT_ICON}Live GPS</span>`
-    : `<span class="src sched" title="No live position yet: timetable time">Schedule</span>`;
+    ? `<span class="src live" title="${tr("Predicted from the bus's live GPS position", "Prédit à partir de la position GPS du bus")}">${RT_ICON}${tr("Live GPS", "GPS en direct")}</span>`
+    : `<span class="src sched" title="${tr("No live position yet: timetable time", "Pas encore de position en direct : heure de l'horaire")}">${tr("Schedule", "Horaire")}</span>`;
 }
 function occ(o) {
   const lvl = { empty: 1, many_seats: 1, few_seats: 2, standing: 3, crushed: 3, full: 3 }[o];
   if (!lvl) return "";
-  const label = { 1: "Many seats", 2: "Few seats", 3: "Standing room" }[lvl];
+  const label = { 1: tr("Many seats", "Beaucoup de places"), 2: tr("Few seats", "Peu de places"), 3: tr("Standing room", "Places debout") }[lvl];
   return `<span class="occ l${lvl}" title="${label}"><i></i><i></i><i></i></span>`;
 }
 function ringColor(delay) {
@@ -315,20 +336,23 @@ function ringColor(delay) {
 }
 /* ---------------------------------------------------------------- stop moved / cancelled warnings */
 const WARN_ICON = `<svg viewBox="0 0 24 24" width="18" height="18" class="warn-ico"><path d="M12 3.5L2.5 20h19L12 3.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 10v4.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="17.2" r="1.25" fill="currentColor"/></svg>`;
-const issueTitle = (it) => ({ moved: "Stop moved", cancelled: "Stop cancelled", notice: "Service notice" }[it.kind] || "Stop not served");
+const issueTitle = (it) => ({ moved: tr("Stop moved", "Arrêt déplacé"), cancelled: tr("Stop cancelled", "Arrêt annulé"),
+  notice: tr("Service notice", "Avis de service") }[it.kind] || tr("Stop not served", "Arrêt non desservi"));
 function issueText(it) {
   if (it.text) return esc(it.text);
-  const n = it.skipped, what = isRail(it.route) ? "train" : "bus";
-  return `${n > 1 ? `The next ${n} ${what}es` : `The next ${what}`} on line ${esc(it.route.short_name)} ${n > 1 ? "are" : "is"} skipping this stop, usually because of a detour, a moved stop or a closure.`;
+  const n = it.skipped, rail = isRail(it.route), line = esc(it.route.short_name);
+  if (LANG === "fr") return `${n > 1 ? `Les ${n} prochains ${rail ? "trains" : "bus"} de la ligne ${line} ne s'arrêtent pas` :
+    `Le prochain ${rail ? "train" : "bus"} de la ligne ${line} ne s'arrête pas`} ici, souvent à cause d'un détour, d'un arrêt déplacé ou d'une fermeture.`;
+  return `${n > 1 ? `The next ${n} ${rail ? "trains" : "buses"}` : `The next ${rail ? "train" : "bus"}`} on line ${line} ${n > 1 ? "are" : "is"} skipping this stop, usually because of a detour, a moved stop or a closure.`;
 }
 // a warning block; tapping the suggestion opens the closest stop that's still served
 function issueBox(it, dir = null) {
   const a = it.alt;
   return `<div class="alert"><div class="alert-ico">${WARN_ICON}</div><div class="alert-body">
-    <div class="alert-title">${issueTitle(it)} <span class="muted">· line ${esc(it.route.short_name)}</span></div>
+    <div class="alert-title">${issueTitle(it)} <span class="muted">· ${tr("line", "ligne")} ${esc(it.route.short_name)}</span></div>
     <div class="alert-text">${issueText(it)}</div>
     ${a ? `<button class="alert-alt press" data-alt="${esc(a.stop_id)}" data-alt-r="${esc(it.route.route_id)}" data-alt-d="${dir ?? ""}">
-      <span>Closest stop still served: <b>${esc(a.name)}</b> · ${a.distance < 1000 ? a.distance + " m" : (a.distance / 1000).toFixed(1) + " km"}</span>
+      <span>${tr("Closest stop still served:", "Arrêt desservi le plus proche :")} <b>${esc(a.name)}</b> · ${a.distance < 1000 ? a.distance + " m" : (a.distance / 1000).toFixed(1) + " km"}</span>
       <svg viewBox="0 0 24 24" width="14" height="14"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button>` : ""}
   </div></div>`;
 }
@@ -340,7 +364,7 @@ function wireAlerts(root = panel) {
   }));
 }
 // short tag for a departure that won't come
-const offTag = (x) => (x.canceled ? `<span class="tag vlate">Cancelled</span>` : x.skips_stop ? `<span class="tag vlate">Skips this stop</span>` : "");
+const offTag = (x) => (x.canceled ? `<span class="tag vlate">${tr("Cancelled", "Annulé")}</span>` : x.skips_stop ? `<span class="tag vlate">${tr("Skips this stop", "Ne s'arrête pas ici")}</span>` : "");
 const isOff = (x) => x.canceled || x.skips_stop;
 
 /* ---------------------------------------------------------------- pins (saved on this phone) */
@@ -357,7 +381,7 @@ const Pins = {
     return on;
   },
 };
-const pinButton = (p) => `<button class="pin-btn press ${Pins.has(p) ? "on" : ""}" aria-label="Pin" aria-pressed="${Pins.has(p)}">${PIN_ICON}</button>`;
+const pinButton = (p) => `<button class="pin-btn press ${Pins.has(p) ? "on" : ""}" aria-label="${tr("Pin", "Épingler")}" aria-pressed="${Pins.has(p)}">${PIN_ICON}</button>`;
 function wirePin(p) {
   const b = panel.querySelector(".pin-btn");
   if (!b) return;
@@ -373,7 +397,7 @@ const enc = encodeURIComponent;
 async function renderPinned(box) {
   const pins = Pins.all();
   if (!pins.length) {
-    box.innerHTML = `<div class="pin-tip">Open any line or stop and tap ${PIN_ICON.replace('width="20" height="20"', 'width="15" height="15"')} to keep it here.</div>`;
+    box.innerHTML = `<div class="pin-tip">${tr("Open any line or stop and tap", "Ouvrez une ligne ou un arrêt et touchez")} ${PIN_ICON.replace('width="20" height="20"', 'width="15" height="15"')} ${tr("to keep it here.", "pour l'épingler ici.")}</div>`;
     return;
   }
   const rows = await Promise.all(pins.map(async (p, i) => {
@@ -382,24 +406,24 @@ async function renderPinned(box) {
         const [det, up] = await Promise.all([getRoute(p.id),
           api(`/api/route/${enc(p.id)}/upcoming?dir=${p.dir}&stop=${enc(p.stop)}`)]);
         const [f, ...rest] = up.departures.filter((x) => !isOff(x)).slice(0, 3);
-        const warn = up.issue ? `<div class="nl-warn">${WARN_ICON}<span>${issueTitle(up.issue)}${up.issue.alt ? ` · try ${esc(up.issue.alt.name)}` : ""}</span></div>` : "";
-        const then = rest.length ? `then ${rest.map((x) => minsLabel(x.eta)).join(", ")}${rest.every((x) => minsTo(x.eta) < 60) ? " min" : ""}` : "";
+        const warn = up.issue ? `<div class="nl-warn">${WARN_ICON}<span>${issueTitle(up.issue)}${up.issue.alt ? ` · ${tr("try", "essayez")} ${esc(up.issue.alt.name)}` : ""}</span></div>` : "";
+        const then = rest.length ? `${tr("then", "puis")} ${rest.map((x) => minsLabel(x.eta)).join(", ")}${rest.every((x) => minsTo(x.eta) < 60) ? " min" : ""}` : "";
         return `<div class="nl-line" style="--c:#${det.route.color}"><div class="nl-id">${lineMark(det.route)}</div><div class="nl-dirs">
           <div class="nl-dir" data-pin="${i}"><div class="nl-to"><div class="nl-head">${esc(p.label || f?.headsign || "")}</div>
-            <div class="nl-then">${[esc(up.stop.name), f ? then : "none in the next 4 h"].filter(Boolean).join(" · ")}</div>${warn}</div>
+            <div class="nl-then">${[esc(up.stop.name), f ? then : tr("none in the next 4 h", "aucun d'ici 4 h")].filter(Boolean).join(" · ")}</div>${warn}</div>
           <div class="nl-min">${f ? bigTime(f) : `<div class="big" style="color:var(--ink-3)">–</div>`}</div></div></div></div>`;
       }
       const d = await api(`/api/stop/${enc(p.id)}`);
       const deps = d.departures.filter((x) => !isOff(x)).slice(0, 4);
-      const warn = d.issues.length ? `<div class="nl-warn">${WARN_ICON}<span>${issueTitle(d.issues[0])} for ${d.issues.map((x) => esc(x.route.short_name)).join(", ")}</span></div>` : "";
+      const warn = d.issues.length ? `<div class="nl-warn">${WARN_ICON}<span>${issueTitle(d.issues[0])} ${tr("for", "pour")} ${d.issues.map((x) => esc(x.route.short_name)).join(", ")}</span></div>` : "";
       return `<div class="nl-line"><div class="nl-id"><span class="lm stopmark">${STOP_ICON}</span></div><div class="nl-dirs">
         <div class="nl-dir" data-pin="${i}"><div class="nl-to"><div class="nl-head">${esc(d.stop.name)}</div>
-          <div class="nl-then">${deps.slice(1).map((x) => (x.source === "frequency" ? `${esc(x.route.short_name)} ${freqText(x)}` : minsTo(x.eta) < 60 ? `${esc(x.route.short_name)} in ${minsLabel(x.eta)} min` : `${esc(x.route.short_name)} at ${clock(x.eta)}`)).join(" · ") || "No departures soon"}</div>${warn}</div>
+          <div class="nl-then">${deps.slice(1).map((x) => (x.source === "frequency" ? `${esc(x.route.short_name)} ${freqText(x)}` : minsTo(x.eta) < 60 ? `${esc(x.route.short_name)} ${tr("in", "dans")} ${minsLabel(x.eta)} min` : `${esc(x.route.short_name)} ${tr("at", "à")} ${clock(x.eta)}`)).join(" · ") || tr("No departures soon", "Aucun départ bientôt")}</div>${warn}</div>
         <div class="nl-min">${deps[0] ? `<div class="pin-first">${esc(deps[0].route.short_name)}</div>${bigTime(deps[0])}` : ""}</div></div></div></div>`;
     } catch { return ""; }
   }));
   if (!box.isConnected) return;
-  state.pinnedHTML = `<div class="list-title">Pinned</div><div class="nl">${rows.join("")}</div>`;
+  state.pinnedHTML = `<div class="list-title">${tr("Pinned", "Épinglés")}</div><div class="nl">${rows.join("")}</div>`;
   box.innerHTML = state.pinnedHTML;
   wirePinnedRows(box, pins);
 }
@@ -438,7 +462,7 @@ const SHEET_PEEK = 150;   // px of list left showing when lowered
 function setSheet(s) {
   state.sheet = s;
   document.body.classList.toggle("sheet-low", s === "low");
-  $("#grab").setAttribute("aria-label", s === "low" ? "Show the list" : "Show more map");
+  $("#grab").setAttribute("aria-label", s === "low" ? tr("Show the list", "Afficher la liste") : tr("Show more map", "Agrandir la carte"));
 }
 (function sheetDrag() {
   const appEl = $("#app"), grab = $("#grab");
@@ -515,7 +539,7 @@ async function render({ first = false, dir = null } = {}) {
     if (first) { if (dir) panel.scrollTop = 0; animateIn(dir); }
   } catch (e) {
     console.error(e);
-    if (first) panel.innerHTML = `<div class="empty">Couldn't load this view.<br><small>${esc(e.message)}</small></div>`;
+    if (first) panel.innerHTML = `<div class="empty">${tr("Couldn't load this view.", "Impossible d'afficher cette page.")}<br><small>${esc(e.message)}</small></div>`;
   }
 }
 
@@ -574,11 +598,13 @@ $("#locate").onclick = () => {
   if (state.view?.type === "home") render();
 };
 function locationHelp() {
-  $("#about").innerHTML = `<button class="icon-btn close press" aria-label="Close">✕</button>
-    <h3>Turn on location</h3>
+  $("#about").innerHTML = CLOSE_BTN + tr(`<h3>Turn on location</h3>
     <p>Prochain Arrêt uses your position only on this phone to show nearby lines.</p>
     <p>iPhone: <b>Settings › Privacy &amp; Security › Location Services › Safari Websites</b> → <b>While Using the App</b>.
-    Then close and reopen Prochain Arrêt.</p>`;
+    Then close and reopen Prochain Arrêt.</p>`, `<h3>Activer la localisation</h3>
+    <p>Prochain Arrêt utilise votre position seulement sur ce téléphone, pour afficher les lignes à proximité.</p>
+    <p>iPhone : <b>Réglages › Confidentialité et sécurité › Service de localisation › Sites web Safari</b> → <b>Lorsque l'app est active</b>.
+    Fermez puis rouvrez Prochain Arrêt.</p>`);
   $("#about").showModal();
 }
 
@@ -587,7 +613,7 @@ async function viewHome(first) {
   state.focusRoute = state.focusDir = state.focusTrip = null;
   if (first) { selLayer.clearLayers(); state.drawnKey = null; renderVehicles(); }
   if (state.gpsState === "pending" && Date.now() - bootAt < 6000) {
-    panel.innerHTML = `<div class="finding"><div class="radar"></div>Finding your location…</div>`;
+    panel.innerHTML = `<div class="finding"><div class="radar"></div>${tr("Finding your location…", "Recherche de votre position…")}</div>`;
     setTimeout(() => { if (state.view?.type === "home" && !state.gps) render({ first: true }); }, 6200 - (Date.now() - bootAt));
     return;
   }
@@ -612,27 +638,30 @@ async function viewHome(first) {
   }
   for (const l of lines.values()) l.dirs.sort((a, b) => a.direction_id - b.direction_id);
 
-  const banner = state.gpsState === "off" ? `<div class="banner press" id="loc-on">Showing downtown. <u>Use my location</u> to see what's near you. It stays on this phone.</div>`
-    : state.gpsState === "denied" ? `<div class="banner press" id="loc-help">Location is off, so this shows downtown. <u>Turn it on</u></div>`
-    : state.gpsState === "outside" ? `<div class="banner">You're outside Montréal, so this shows downtown.</div>`
-    : !state.gps ? `<div class="banner">Still looking for GPS… showing downtown for now.</div>` : "";
+  const banner = state.gpsState === "off" ? `<div class="banner press" id="loc-on">${tr("Showing downtown. <u>Use my location</u> to see what's near you. It stays on this phone.",
+      "Centre-ville affiché. <u>Utiliser ma position</u> pour voir ce qui est près de vous. Elle reste sur ce téléphone.")}</div>`
+    : state.gpsState === "denied" ? `<div class="banner press" id="loc-help">${tr("Location is off, so this shows downtown. <u>Turn it on</u>", "Localisation désactivée : centre-ville affiché. <u>L'activer</u>")}</div>`
+    : state.gpsState === "outside" ? `<div class="banner">${tr("You're outside Montréal, so this shows downtown.", "Vous êtes hors de Montréal : centre-ville affiché.")}</div>`
+    : !state.gps ? `<div class="banner">${tr("Still looking for GPS… showing downtown for now.", "Recherche du GPS… centre-ville affiché pour l'instant.")}</div>` : "";
 
   if (!lines.size) {
-    panel.innerHTML = banner + `<div class="empty">Nothing leaving nearby in the next 90 minutes.<br><br>Search any line, stop or station above.</div>`;
+    panel.innerHTML = banner + `<div class="empty">${tr("Nothing leaving nearby in the next 90 minutes.<br><br>Search any line, stop or station above.",
+      "Aucun départ à proximité dans les 90 prochaines minutes.<br><br>Cherchez une ligne, un arrêt ou une station ci-dessus.")}</div>`;
   } else {
     // plain list: one row per line, a sub-row per direction, hairlines between lines
-    panel.innerHTML = banner + `<div class="list-title">Nearby</div><div class="nl">` + [...lines.values()].map((l) => `
+    panel.innerHTML = banner + `<div class="list-title">${tr("Nearby", "À proximité")}</div><div class="nl">` + [...lines.values()].map((l) => `
       <div class="nl-line" style="--c:#${l.route.color}">
         <div class="nl-id">${lineMark(l.route)}</div>
         <div class="nl-dirs">${l.dirs.map((g) => {
           const [f, ...rest] = g.departures;
           const nexts = rest.map((x) => (minsTo(x.eta) >= 60 ? clock(x.eta) : `${Math.max(0, minsTo(x.eta))}`)).join(", ");
-          const then = nexts ? `then ${nexts}${rest.every((x) => minsTo(x.eta) < 60) ? " min" : ""}` : "";
+          const then = nexts ? `${tr("then", "puis")} ${nexts}${rest.every((x) => minsTo(x.eta) < 60) ? " min" : ""}` : "";
           const net = l.route.network !== "STM" ? l.route.network : "";
           const it = g.issue;
           const warn = !it ? "" : `<div class="nl-warn">${WARN_ICON}<span>${it.partial
-            ? `${it.skipped} upcoming bus${it.skipped > 1 ? "es skip" : " skips"} ${esc(it.stop.name)}`
-            : `${esc(it.stop.name)}: ${issueTitle(it).toLowerCase()}${it.alt ? ` · times are for ${esc(it.alt.name)}, ${it.alt.distance} m away` : ""}`}</span></div>`;
+            ? tr(`${it.skipped} upcoming bus${it.skipped > 1 ? "es skip" : " skips"} ${esc(it.stop.name)}`,
+              `${it.skipped} prochain${it.skipped > 1 ? "s bus ne s'arrêtent" : " bus ne s'arrête"} pas à ${esc(it.stop.name)}`)
+            : `${esc(it.stop.name)}${tr(": ", " : ")}${issueTitle(it).toLowerCase()}${it.alt ? ` · ${tr("times are for", "heures pour")} ${esc(it.alt.name)}, ${tr(`${it.alt.distance} m away`, `à ${it.alt.distance} m`)}` : ""}`}</span></div>`;
           return `<div class="nl-dir" data-r="${esc(g.route.route_id)}" data-d="${g.direction_id}" data-s="${esc(g.stop.stop_id)}">
             <div class="nl-to"><div class="nl-head">${esc(g.headsign)}</div>
               <div class="nl-then">${[net, then].filter(Boolean).join(" · ")}</div>${warn}</div>
@@ -643,7 +672,7 @@ async function viewHome(first) {
   }
   // pinned lines/stops below the nearby list (last result shown at once, then refreshed)
   panel.insertAdjacentHTML("beforeend", `<div id="pinned">${state.pinnedHTML || ""}</div>` +
-    `<p class="hint">Times with <span class="hint-live">${RT_ICON}</span> are predicted from live GPS; the others are the timetable.</p>`);
+    `<p class="hint">${tr("Times with", "Les heures avec")} <span class="hint-live">${RT_ICON}</span> ${tr("are predicted from live GPS; the others are the timetable.", "sont prédites par GPS en direct; les autres viennent de l'horaire.")}</p>`);
   const pbox = $("#pinned");
   if (state.pinnedHTML) wirePinnedRows(pbox, Pins.all());
   renderPinned(pbox);
@@ -676,7 +705,7 @@ function animateDraw(pl) {
 
 async function viewRoute(v, first) {
   const det = await getRoute(v.id);
-  if (!det.directions.length) { panel.innerHTML = `<div class="empty">No map for this line.</div>`; return; }
+  if (!det.directions.length) { panel.innerHTML = `<div class="empty">${tr("No map for this line.", "Pas de carte pour cette ligne.")}</div>`; return; }
   // pick direction: the one containing the chosen stop, else first
   if (v.dir == null || !det.directions.some((x) => x.direction_id === v.dir))
     v.dir = (det.directions.find((x) => v.stop && x.stops.some((s) => s.stop_id === v.stop)) || det.directions[0]).direction_id;
@@ -734,39 +763,39 @@ async function viewRoute(v, first) {
   panel.innerHTML = `
     <div class="hero route-hero" style="--c:${color}">${badge(det.route)}
       <div><h2>${esc(det.route.long_name)}</h2>
-      <div class="meta">${det.route.type === "metro" ? "Metro · approximate train frequency" : isRail(det.route) ? `${KIND_LABEL[det.route.type]} · times and positions from the timetable` :
-        `${nLive} bus${nLive === 1 ? "" : "es"} live in this direction`}</div></div>${pinButton(pinOf())}</div>
+      <div class="meta">${det.route.type === "metro" ? tr("Metro · approximate train frequency", "Métro · fréquence approximative des trains") : isRail(det.route) ? `${KIND_LABEL[det.route.type]} · ${tr("times and positions from the timetable", "heures et positions selon l'horaire")}` :
+        tr(`${nLive} bus${nLive === 1 ? "" : "es"} live in this direction`, `${nLive} bus en direct dans cette direction`)}</div></div>${pinButton(pinOf())}</div>
     ${det.directions.length > 1 ? `<div class="seg" style="--n:${det.directions.length};--k:${di}"><span class="pill"></span>
       ${det.directions.map((x, i) => `<button class="press ${i === di ? "on" : ""}" data-d="${x.direction_id}">→ ${esc(x.label)}</button>`).join("")}</div>` : ""}
     ${up.issue ? issueBox(up.issue, v.dir) : ""}
-    <div class="section-title">Upcoming at ${esc(S?.name)}${away != null ? ` <span class="muted">· ${away < 1000 ? away + " m" : (away / 1000).toFixed(1) + " km"}</span>` : ""}</div>
+    <div class="section-title">${tr("Upcoming at", "Prochains passages à")} ${esc(S?.name)}${away != null ? ` <span class="muted">· ${away < 1000 ? away + " m" : (away / 1000).toFixed(1) + " km"}</span>` : ""}</div>
     <div class="up-list">${up.departures.length ? up.departures.map((x, i) => {
       const range = x.source === "model" && x.eta_high - x.eta_low >= 60
-        ? `<span class="range-inline">likely ${Math.max(0, minsTo(x.eta_low))}–${Math.max(0, minsTo(x.eta_high))} min</span>` : "";
+        ? `<span class="range-inline">${tr("likely", "probablement")} ${Math.max(0, minsTo(x.eta_low))}–${Math.max(0, minsTo(x.eta_high))} min</span>` : "";
       const sa = x.vehicle && x.vehicle.stops_away != null
-        ? (x.vehicle.stops_away === 0 ? "arriving" : `${x.vehicle.stops_away} stop${x.vehicle.stops_away > 1 ? "s" : ""} away`) : "";
+        ? (x.vehicle.stops_away === 0 ? tr("arriving", "arrive") : tr(`${x.vehicle.stops_away} stop${x.vehicle.stops_away > 1 ? "s" : ""} away`, `à ${x.vehicle.stops_away} arrêt${x.vehicle.stops_away > 1 ? "s" : ""}`)) : "";
       return `<div class="up press ${isRT(x) ? "is-live" : ""} ${isOff(x) ? "off" : ""}" data-i="${i}">
         <div class="up-time">${bigTime(x)}</div>
         <div class="up-mid">
           <div class="up-line1">${isOff(x) ? offTag(x) : sourceChip(x) + delayTag(x)}</div>
           <div class="up-line2">${[
-            x.source === "frequency" ? "Times not shown for the metro" :
+            x.source === "frequency" ? tr("Times not shown for the metro", "Heures non affichées pour le métro") :
             (minsTo(x.eta) < 60 ? clock(x.eta) : "") + (isRT(x) && Math.abs(x.eta - x.sched) >= 60 ? ` <s>${clock(x.sched)}</s>` : ""),
             sa, range].filter((s) => s.trim()).join(" · ")}</div>
         </div>
         <div class="up-end">${x.vehicle ? occ(x.vehicle.occupancy) : ""}
           <svg class="chev" viewBox="0 0 24 24" width="16" height="16"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></div>
       </div>`;
-    }).join("") : `<div class="empty small">No more departures here in the next 4 hours.</div>`}</div>
-    <div class="section-title">Stops <span class="muted">· tap one to see buses there</span></div>
+    }).join("") : `<div class="empty small">${tr("No more departures here in the next 4 hours.", "Plus aucun départ ici d'ici 4 heures.")}</div>`}</div>
+    <div class="section-title">${tr("Stops", "Arrêts")} <span class="muted">· ${tr("tap one to see buses there", "touchez-en un pour voir ses passages")}</span></div>
     <div class="line" style="--c:${color}">${D.stops.map((s, i) => {
       const t = times[s.stop_id];
       const tt = !t ? "—" : t.source === "frequency" ? (t.freq ? `${t.freq[0] === t.freq[1] ? t.freq[0] : t.freq.join("–")} min` : "") :
         minsTo(t.eta) >= 60 ? clock(t.eta) : `${Math.max(0, minsTo(t.eta))} min`;
       const sk = (times._skipped || {})[s.stop_id];
       return `<div class="ls press ${i < k ? "passed" : ""} ${i === k ? "mine" : ""} ${sk ? "skipped" : ""}" data-s="${esc(s.stop_id)}"><div class="rail"></div>
-        <div class="name">${esc(s.name)}${i === k ? ' <span class="you">your stop</span>' : ""}${sk ? ` <span class="skip-tag">not served</span>` : ""}</div>
-        <div class="t" style="color:${t && isRT(t) ? "var(--ok)" : "inherit"}">${tt}${t ? `<small>${t.source === "frequency" ? "between trains" : isRT(t) ? "live" : "sched."}</small>` : ""}</div></div>`;
+        <div class="name">${esc(s.name)}${i === k ? ` <span class="you">${tr("your stop", "votre arrêt")}</span>` : ""}${sk ? ` <span class="skip-tag">${tr("not served", "non desservi")}</span>` : ""}</div>
+        <div class="t" style="color:${t && isRT(t) ? "var(--ok)" : "inherit"}">${tt}${t ? `<small>${t.source === "frequency" ? tr("between trains", "entre les trains") : isRT(t) ? tr("live", "direct") : tr("sched.", "prévu")}</small>` : ""}</div></div>`;
     }).join("")}</div>`;
 
   wirePin(pinOf());
@@ -808,16 +837,16 @@ async function viewStop(id, first) {
   const pin = { type: "stop", id };
   panel.innerHTML = `<div class="hero with-pin"><div class="hero-text">
       <h2>${esc(d.stop.name)}</h2>
-      <div class="meta">${d.stop.code ? `Stop ${esc(d.stop.code)}` : "Station"}${d.stop.wheelchair ? " · ♿ accessible" : ""}</div>
+      <div class="meta">${d.stop.code ? `${tr("Stop", "Arrêt")} ${esc(d.stop.code)}` : "Station"}${d.stop.wheelchair ? " · ♿ accessible" : ""}</div>
       <div class="chips">${d.routes.map((r) => `<span class="press" data-r="${esc(r.route_id)}">${badge(r, true)}</span>`).join("")}</div>
     </div>${pinButton(pin)}</div>
     ${d.issues.map((it) => issueBox(it)).join("")}
-    <div class="section-title">Next departures</div>
+    <div class="section-title">${tr("Next departures", "Prochains départs")}</div>
     <div class="up-list">${deps.length ? deps.map((x, i) => `<div class="dep press ${isOff(x) ? "off" : ""}" data-i="${i}">
       ${badge(x.route)}
       <div><div class="headsign">→ ${esc(x.headsign)}</div>
         <div class="detail">${isOff(x) ? offTag(x) : sourceChip(x) + delayTag(x) + (x.vehicle ? occ(x.vehicle.occupancy) : "")}</div></div>
-      <div class="times">${bigTime(x)}</div></div>`).join("") : `<div class="empty small">No departures in the next 2 hours.</div>`}</div>`;
+      <div class="times">${bigTime(x)}</div></div>`).join("") : `<div class="empty small">${tr("No departures in the next 2 hours.", "Aucun départ d'ici 2 heures.")}</div>`}</div>`;
   panel.querySelectorAll("[data-r]").forEach((el) => (el.onclick = () =>
     go({ type: "route", id: el.dataset.r, dir: null, stop: d.stop.stop_id })));
   panel.querySelectorAll(".dep").forEach((el) => (el.onclick = () => deps[+el.dataset.i].trip_id && go({ type: "trip", id: deps[+el.dataset.i].trip_id })));
@@ -842,21 +871,22 @@ async function viewTrip(id, first) {
   }
   const v = d.vehicle;
   const firstUpcoming = d.stops.findIndex((s) => !s.passed);
-  const status = v ? `${delayTag({ source: "model", delay_min: v.delay })}<span class="src live">${RT_ICON}Live GPS · ${v.age}s ago</span>${occ(v.occupancy)}`
-    : `<span class="src sched">Schedule · no live bus yet</span>`;
+  const status = v ? `${delayTag({ source: "model", delay_min: v.delay })}<span class="src live">${RT_ICON}${tr(`Live GPS · ${v.age}s ago`, `GPS en direct · il y a ${v.age} s`)}</span>${occ(v.occupancy)}`
+    : `<span class="src sched">${tr("Schedule · no live bus yet", "Horaire · pas encore de bus en direct")}</span>`;
   panel.innerHTML = `<div class="hero route-hero" style="--c:${color}">${badge(d.route)}
       <div><h2>→ ${esc(d.headsign)}</h2><div class="meta row">${status}</div></div></div>
     ${d.canceled ? `<div class="alert"><div class="alert-ico">${WARN_ICON}</div><div class="alert-body">
-      <div class="alert-title">Trip cancelled</div><div class="alert-text">The STM has cancelled this trip. Take the next one.</div></div></div>` : ""}
+      <div class="alert-title">${tr("Trip cancelled", "Trajet annulé")}</div><div class="alert-text">${tr("The STM has cancelled this trip. Take the next one.", "La STM a annulé ce trajet. Prenez le suivant.")}</div></div></div>` : ""}
     <div class="line" style="--c:${color}">${d.stops.map((s, i) => {
       const live = isRT(s);
-      const sub = s.skipped ? "not served" : s.passed ? "passed" : s.source === "model" && s.eta_high - s.eta_low >= 90 ? `${clock(s.eta_low)}–${clock(s.eta_high)}` : live ? "predicted" : "sched.";
+      const sub = s.skipped ? tr("not served", "non desservi") : s.passed ? tr("passed", "passé") : s.source === "model" && s.eta_high - s.eta_low >= 90 ? `${clock(s.eta_low)}–${clock(s.eta_high)}` : live ? tr("predicted", "prédit") : tr("sched.", "prévu");
       return `<div class="ls ${s.passed ? "passed" : ""} ${s.skipped ? "skipped" : ""}" data-s="${esc(s.stop_id)}">
         ${v && i === firstUpcoming && firstUpcoming > 0 ? `<div class="bus-here" style="top:0">🚌</div>` : ""}
         <div class="rail"></div><div class="name">${esc(s.name)}</div>
         <div class="t" style="color:${live && !s.passed ? "var(--ok)" : "inherit"}">${clock(s.passed ? s.sched : s.eta)}<small>${sub}</small></div></div>`;
     }).join("")}</div>
-    <p class="hint">Live predictions come from a delay model trained on recorded STM GPS data. The range covers 80% of outcomes.</p>`;
+    <p class="hint">${tr("Live predictions come from a delay model trained on recorded STM GPS data. The range covers 80% of outcomes.",
+      "Les prédictions en direct viennent d'un modèle de retard entraîné sur des données GPS enregistrées de la STM. L'intervalle couvre 80 % des cas.")}</p>`;
   const upEl = panel.querySelector(".ls:not(.passed)");
   if (first && upEl && firstUpcoming > 2) setTimeout(() => upEl.scrollIntoView({ block: "center", behavior: "smooth" }), 250);
 }
@@ -885,22 +915,22 @@ async function showSearch(text) {
       `<span class="press" data-r="${esc(r.route_id)}" title="${esc(r.long_name)}">${badge(r)}</span>`).join("")}</div>`;
     const rows = (list) => list.map((r) =>
       `<div class="route-row" data-r="${esc(r.route_id)}">${lineMark(r)}<div class="name">${esc(r.long_name)}</div></div>`).join("");
-    panel.innerHTML = `<div class="section-title">Metro</div>${rows(allRoutes.filter((r) => r.type === "metro"))}
+    panel.innerHTML = `<div class="section-title">${KIND_LABEL.metro}</div>${rows(allRoutes.filter((r) => r.type === "metro"))}
       <div class="section-title">REM</div>${rows(allRoutes.filter((r) => r.type === "rem"))}
-      <div class="section-title">exo trains</div>${rows(allRoutes.filter((r) => r.type === "train"))}
-      <div class="section-title">Bus lines</div>${grid(allRoutes.filter((r) => r.type === "bus" && !r.night))}
-      <div class="section-title">Night buses</div>${grid(allRoutes.filter((r) => r.type === "bus" && r.night))}`;
+      <div class="section-title">${tr("exo trains", "Trains exo")}</div>${rows(allRoutes.filter((r) => r.type === "train"))}
+      <div class="section-title">${tr("Bus lines", "Lignes de bus")}</div>${grid(allRoutes.filter((r) => r.type === "bus" && !r.night))}
+      <div class="section-title">${tr("Night buses", "Bus de nuit")}</div>${grid(allRoutes.filter((r) => r.type === "bus" && r.night))}`;
   } else {
     const d = await api(`/api/search?q=${encodeURIComponent(text)}`);
     if (q.value.trim() !== text) return;
     panel.innerHTML =
-      (d.routes.length ? `<div class="section-title">Lines</div>` + d.routes.map((r) =>
+      (d.routes.length ? `<div class="section-title">${tr("Lines", "Lignes")}</div>` + d.routes.map((r) =>
         `<div class="route-row" data-r="${esc(r.route_id)}">${lineMark(r)}<div><div class="name">${esc(r.long_name)}</div>
           <div class="sub">${KIND_LABEL[r.type]}${r.network !== "STM" ? " · " + r.network : ""}</div></div></div>`).join("") : "") +
-      (d.stops.length ? `<div class="section-title">Stops</div>` + d.stops.map((s) =>
+      (d.stops.length ? `<div class="section-title">${tr("Stops", "Arrêts")}</div>` + d.stops.map((s) =>
         `<div class="route-row" data-s="${esc(s.stop_id)}"><span class="badge code">${esc(s.code || "•")}</span>
          <div><div class="name">${esc(s.name)}</div><div class="sub">${s.routes.slice(0, 12).map(esc).join(" · ")}</div></div></div>`).join("") : "") ||
-      `<div class="empty">Nothing matches “${esc(text)}”.</div>`;
+      `<div class="empty">${tr(`Nothing matches “${esc(text)}”.`, `Aucun résultat pour « ${esc(text)} ».`)}</div>`;
   }
   animateIn(null);
   panel.querySelectorAll("[data-r]").forEach((el) => (el.onclick = () => go({ type: "route", id: el.dataset.r, dir: null, stop: null })));
@@ -919,6 +949,11 @@ $("#cancel").onclick = () => closeSearch();
 async function loadVehicles() {
   try { state.vehicles = await api("/api/vehicles"); renderVehicles(); } catch (e) { console.warn(e); }
 }
+function vehTip(v, r, rail) {
+  if (rail) return `${KIND_LABEL[v.kind]} ${esc(r.short_name)} → ${esc(v.headsign)}<br><small>${tr("timetable position", "position selon l'horaire")}</small>`;
+  return `Bus ${esc(r.short_name)} · ${v.delay == null ? tr("no delay data", "retard inconnu") : v.delay >= 1.5 ? `${Math.round(v.delay)} ${tr("min late", "min de retard")}`
+    : v.delay <= -1 ? `${Math.round(-v.delay)} ${tr("min early", "min d'avance")}` : tr("on time", "à l'heure")}`;
+}
 let vPos = new Map(), vTween = 0;   // where each vehicle is drawn right now (GPU mode)
 function renderVehiclesGL() {
   if (!vehGL.ready) return;
@@ -931,8 +966,7 @@ function renderVehiclesGL() {
       (state.focusDir != null && v.direction_id !== state.focusDir));
     const rail = v.kind !== "bus";
     const ring = rail ? "#EFC88B" : ringColor(v.delay);
-    const tip = rail ? `${KIND_LABEL[v.kind]} ${esc(r.short_name)} → ${esc(v.headsign)}<br><small>timetable position</small>`
-      : `Bus ${esc(r.short_name)} · ${v.delay == null ? "no delay data" : v.delay >= 1.5 ? `${Math.round(v.delay)} min late` : v.delay <= -1 ? `${Math.round(-v.delay)} min early` : "on time"}`;
+    const tip = vehTip(v, r, rail);
     const to = [v.lon, v.lat];
     let from = vPos.get(v.id) || to;
     if (Math.abs(from[0] - to[0]) + Math.abs(from[1] - to[1]) > 0.012) from = to;   // big jump: don't slide across town
@@ -1019,8 +1053,7 @@ function renderVehicles() {
           ${v.bearing != null && v.kind === "bus" ? '<div class="arrow"></div>' : ""}<div class="b">${esc(r.short_name)}</div></div>` }));
       m.setZIndexOffset(isSel ? 1000 : off ? -100 : rail ? 500 : 0);
     }
-    const tip = rail ? `${KIND_LABEL[v.kind]} ${esc(r.short_name)} → ${esc(v.headsign)}<br><small>timetable position</small>`
-      : `Bus ${esc(r.short_name)} · ${v.delay == null ? "no delay data" : v.delay >= 1.5 ? `${Math.round(v.delay)} min late` : v.delay <= -1 ? `${Math.round(-v.delay)} min early` : "on time"}`;
+    const tip = vehTip(v, r, rail);
     if (m._tip !== tip) { m._tip = tip; m.unbindTooltip().bindTooltip(tip, { className: "vt", direction: "top", offset: [0, -12] }); }
   }
   for (const [id, m] of vehMarkers) if (!seen.has(id)) { vehLayer.removeLayer(m); vehMarkers.delete(id); }
@@ -1042,24 +1075,28 @@ async function loadStatus() {
     state.disKey = dk;
     if (!live && s.has_key) setTimeout(loadStatus, 3000);
     el.className = "status press " + (live ? "live" : "err");
-    el.querySelector("span").textContent = !s.has_key ? "Add API key" : live ? `Live · ${s.vehicles} buses` :
-      s.realtime_error ? (navigator.onLine ? "Feed error" : "Offline") : "Connecting…";
-  } catch { el.className = "status press err"; el.querySelector("span").textContent = "Offline"; }
+    el.querySelector("span").textContent = !s.has_key ? tr("Add API key", "Ajouter une clé API") : live ? tr(`Live · ${s.vehicles} buses`, `En direct · ${s.vehicles} bus`) :
+      s.realtime_error ? (navigator.onLine ? tr("Feed error", "Erreur du flux") : tr("Offline", "Hors ligne")) : tr("Connecting…", "Connexion…");
+  } catch { el.className = "status press err"; el.querySelector("span").textContent = tr("Offline", "Hors ligne"); }
 }
-function keyDialog(firstRun = false) {
-  $("#about").innerHTML = `<button class="icon-btn close press" aria-label="Close">✕</button>
-    <h3>${firstRun ? "Bienvenue · Welcome to Prochain Arrêt" : "STM API key"}</h3>
+function keyDialog() {
+  $("#about").innerHTML = CLOSE_BTN + `<h3>${tr("STM API key", "Clé API de la STM")}</h3>` + tr(`
     <p>Live bus positions normally come from Prochain Arrêt's shared feed, so no key is needed.
     If you have your own free STM key you can use it instead; it's saved only on this device.
     Leave the box empty and save to go back to the shared feed.</p>
     <p>1. Get a key from the <a href="https://www.stm.info/en/node/529" target="_blank" rel="noopener">STM developer portal</a>
-    (sign up → create an application → subscribe to GTFS-realtime).<br>2. Paste it here:</p>
+    (sign up → create an application → subscribe to GTFS-realtime).<br>2. Paste it here:</p>`, `
+    <p>Les positions des bus en direct viennent normalement du flux partagé de Prochain Arrêt : aucune clé n'est nécessaire.
+    Si vous avez votre propre clé gratuite de la STM, vous pouvez l'utiliser à la place; elle est enregistrée seulement sur cet appareil.
+    Laissez la case vide et enregistrez pour revenir au flux partagé.</p>
+    <p>1. Obtenez une clé sur le <a href="https://www.stm.info/fr/node/529" target="_blank" rel="noopener">portail des développeurs de la STM</a>
+    (inscription → créer une application → s'abonner à GTFS-realtime).<br>2. Collez-la ici :</p>`) + `
     <form id="keyform" class="keyform">
-      <input id="keyin" autocomplete="off" spellcheck="false" placeholder="Paste your STM API key">
-      <button class="press">Save</button>
+      <input id="keyin" autocomplete="off" spellcheck="false" placeholder="${tr("Paste your STM API key", "Collez votre clé API de la STM")}">
+      <button class="press">${tr("Save", "Enregistrer")}</button>
     </form>
-    <p style="font-size:12px">Without live data the app still works with timetables only.
-    <a href="legal.html">Notice, terms, STM data &amp; privacy</a></p>`;
+    <p style="font-size:12px">${tr("Without live data the app still works with timetables only.", "Sans données en direct, l'appli fonctionne quand même avec les horaires.")}
+    <a href="legal.html">${tr("Notice, terms, STM data &amp; privacy", "Avis, conditions, données de la STM et confidentialité")}</a></p>`;
   $("#keyin").value = Engine.apiKey();
   $("#keyform").onsubmit = (e) => {
     e.preventDefault();
@@ -1071,60 +1108,150 @@ function keyDialog(firstRun = false) {
 }
 // every dialog's ✕ button
 $("#about").addEventListener("click", (e) => { if (e.target.closest(".close")) $("#about").close(); });
+const langSwitch = () => `<div class="lang-row"><span>Langue · Language</span><div class="lang-seg">
+  <button class="press ${LANG === "fr" ? "on" : ""}" data-lang="fr" aria-pressed="${LANG === "fr"}">Français</button>
+  <button class="press ${LANG === "en" ? "on" : ""}" data-lang="en" aria-pressed="${LANG === "en"}">English</button></div></div>`;
+const wireLang = (root) => root.querySelectorAll("[data-lang]").forEach((b) => (b.onclick = () => setLang(b.dataset.lang)));
 $("#status").onclick = () => {
   const s = state.status || {};
   if (!s.has_key) return keyDialog();
   const m = s.model_metrics, v2 = s.model_version === 2;
+  const num = (x, d) => x.toLocaleString(tr("en-CA", "fr-CA"), { minimumFractionDigits: d, maximumFractionDigits: d });
   let table = "";
   if (m && v2) {
     // one row per method tested on held-out days; the shipped one is highlighted
-    const show = [["timetable", "Timetable only"], ["delay holds", "Current delay holds"],
-      ["historical travel times", "Typical travel times"], ["current MLP (in app)", "Previous model"],
-      [s.model_method, "New model (in use)"]].filter(([k]) => m[k]);
+    const show = [["timetable", tr("Timetable only", "Horaire seulement")], ["delay holds", tr("Current delay holds", "Le retard actuel se maintient")],
+      ["historical travel times", tr("Typical travel times", "Temps de parcours habituels")], ["current MLP (in app)", tr("Previous model", "Ancien modèle")],
+      [s.model_method, tr("New model (in use)", "Nouveau modèle (utilisé)")]].filter(([k]) => m[k]);
     const cols = ["MAE", "MAE 0-5", "MAE 5-15", "MAE 15-30", "MAE 30-90"];
     const rows = show.map(([k, label]) => `<tr class="${k === s.model_method ? "best" : ""}"><td>${label}</td>${
-      cols.map((c) => `<td>${m[k][c] != null ? m[k][c].toFixed(1) : "–"}</td>`).join("")}</tr>`).join("");
+      cols.map((c) => `<td>${m[k][c] != null ? num(m[k][c], 1) : "–"}</td>`).join("")}</tr>`).join("");
     const cov = m[s.model_method] && m[s.model_method].cover80;
-    table = `<table><tr><th>Method</th><th>All</th><th>&lt;5 min</th><th>5–15</th><th>15–30</th><th>30+</th></tr>${rows}</table>
-      <p style="font-size:12px">Average error in minutes, by how far ahead the bus is, on ${s.model_test_pairs ? s.model_test_pairs.toLocaleString() : ""} predictions from days the models never trained on.${
-      cov ? ` The real arrival fell inside the predicted range ${Math.round(cov * 100)}% of the time (target 80%).` : ""}</p>`;
+    const n = s.model_test_pairs ? s.model_test_pairs.toLocaleString(tr("en-CA", "fr-CA")) : "";
+    table = `<table><tr><th>${tr("Method", "Méthode")}</th><th>${tr("All", "Tout")}</th><th>&lt;5 min</th><th>5–15</th><th>15–30</th><th>30+</th></tr>${rows}</table>
+      <p style="font-size:12px">${tr(`Average error in minutes, by how far ahead the bus is, on ${n} predictions from days the models never trained on.`,
+        `Erreur moyenne en minutes, selon l'avance de la prédiction, sur ${n} prédictions faites des jours que les modèles n'ont jamais vus.`)}${
+      cov ? " " + tr(`The real arrival fell inside the predicted range ${Math.round(cov * 100)}% of the time (target 80%).`,
+        `L'arrivée réelle était dans l'intervalle prédit ${Math.round(cov * 100)} % du temps (cible : 80 %).`) : ""}</p>`;
   } else if (m) {
     const rows = [m.overall, ...m.by_horizon].map((b) => {
       const best = Math.min(b.mae_schedule, b.mae_persistence, b.mae_model);
-      const td = (x) => `<td class="${x === best ? "best" : ""}">${x.toFixed(2)}</td>`;
+      const td = (x) => `<td class="${x === best ? "best" : ""}">${num(x, 2)}</td>`;
       return `<tr><td>${b.bucket}</td>${td(b.mae_schedule)}${td(b.mae_persistence)}${td(b.mae_model)}<td>${Math.round(b.coverage_80 * 100)}%</td></tr>`;
     }).join("");
-    table = `<table><tr><th>Look-ahead</th><th>Timetable</th><th>Delay holds</th><th>Model</th><th>Range hit</th></tr>${rows}</table>
-      <p style="font-size:12px">Average error in minutes on days the model never trained on. "Range hit" is how often the real arrival fell inside the predicted range (target 80%).</p>`;
+    table = `<table><tr><th>${tr("Look-ahead", "Horizon")}</th><th>${tr("Timetable", "Horaire")}</th><th>${tr("Delay holds", "Retard maintenu")}</th><th>${tr("Model", "Modèle")}</th><th>${tr("Range hit", "Dans l'intervalle")}</th></tr>${rows}</table>
+      <p style="font-size:12px">${tr(`Average error in minutes on days the model never trained on. "Range hit" is how often the real arrival fell inside the predicted range (target 80%).`,
+        `Erreur moyenne en minutes, des jours que le modèle n'a jamais vus. « Dans l'intervalle » : part des arrivées réelles tombées dans l'intervalle prédit (cible : 80 %).`)}</p>`;
   }
-  $("#about").innerHTML = `<button class="icon-btn close press" aria-label="Close">✕</button>
-    <h3>How predictions work</h3>
-    <p>Everything runs on this phone. Live bus positions come from the STM feed every 20 s while the app is open.
-    Each bus is matched to its trip to see how late it is now. ${v2
-      ? `The model then adds up how long each stretch of road to your stop usually takes at this time of day
-    (learned from ${s.model_days || "weeks of"} days of recorded bus positions), and a neural network corrects that using the bus's delay, speed and whether it is catching up or falling behind.`
-      : `A neural network trained on ${m ? m.days : "?"} days of recorded positions predicts how that delay changes by the time it reaches your stop.`}</p>
-    <p>The STM metro has no live feed, and its timetable may not be used for countdowns, so the metro shows how often trains run.
-    REM and exo trains are placed using their timetables.</p>
+  const days = s.model_days || tr("weeks of", "plusieurs semaines de");
+  const dis = s.disruptions_age == null ? tr("not loaded yet", "pas encore chargées")
+    : tr(`${s.skipped_stops} stops being skipped, ${s.canceled_trips} trips cancelled (updated ${Math.round(s.disruptions_age / 60)} min ago)`,
+      `${s.skipped_stops} arrêts non desservis, ${s.canceled_trips} trajets annulés (mis à jour il y a ${Math.round(s.disruptions_age / 60)} min)`);
+  const notices = s.service_alerts == null ? tr(". STM written stop notices aren't available on this feed", ". Les avis écrits de la STM ne sont pas offerts sur ce flux")
+    : tr(`, ${s.service_alerts} STM stop notices`, `, ${s.service_alerts} avis de la STM`);
+  const fe = /^(\d{4})(\d\d)(\d\d)$/.exec(s.feed_end || "");
+  const feedEnd = fe ? new Date(+fe[1], fe[2] - 1, +fe[3]).toLocaleDateString(tr("en-CA", "fr-CA"), { year: "numeric", month: "long", day: "numeric" }) : s.feed_end;
+  const feedErr = { "STM rejected the API key": "La STM a refusé la clé API", "Live relay refused the request": "Le relais a refusé la demande" };
+  $("#about").innerHTML = CLOSE_BTN + `
+    <h3>${tr("How predictions work", "Comment fonctionnent les prédictions")}</h3>
+    <p>${tr(`Everything runs on this phone. Live bus positions come from the STM feed every 20 s while the app is open.
+    Each bus is matched to its trip to see how late it is now.`, `Tout se passe sur ce téléphone. Les positions des bus arrivent du flux de la STM toutes les 20 s quand l'appli est ouverte.
+    Chaque bus est associé à son trajet pour savoir son retard actuel.`)} ${v2
+      ? tr(`The model then adds up how long each stretch of road to your stop usually takes at this time of day
+    (learned from ${days} days of recorded bus positions), and a neural network corrects that using the bus's delay, speed and whether it is catching up or falling behind.`,
+        `Le modèle additionne ensuite le temps que prend habituellement chaque tronçon jusqu'à votre arrêt à cette heure-ci
+    (appris sur ${days} jours de positions de bus enregistrées), puis un réseau de neurones corrige le tout selon le retard du bus, sa vitesse et s'il rattrape ou perd du temps.`)
+      : tr(`A neural network trained on ${m ? m.days : "?"} days of recorded positions predicts how that delay changes by the time it reaches your stop.`,
+        `Un réseau de neurones entraîné sur ${m ? m.days : "?"} jours de positions enregistrées prédit comment ce retard évoluera d'ici votre arrêt.`)}</p>
+    <p>${tr(`The STM metro has no live feed, and its timetable may not be used for countdowns, so the metro shows how often trains run.
+    REM and exo trains are placed using their timetables.`, `Le métro de la STM n'a pas de flux en direct et son horaire ne peut pas servir aux comptes à rebours : le métro affiche donc la fréquence des trains.
+    Les trains du REM et d'exo sont placés selon leurs horaires.`)}</p>
     ${table}
-    <p style="font-size:12px">Live data: ${s.live_source === "relay" ? "shared Prochain Arrêt feed (no key needed)" : "your own STM key"}.
-    Feed: ${s.realtime_error ? esc(s.realtime_error) : `${s.vehicles ?? 0} vehicles, ${s.realtime_age ?? "?"}s old`}
-    · Timetable valid until ${esc(s.feed_end)}.</p>
-    <p style="font-size:12px">Disruptions: ${s.disruptions_age == null ? "not loaded yet" :
-      `${s.skipped_stops} stops being skipped, ${s.canceled_trips} trips cancelled (updated ${Math.round(s.disruptions_age / 60)} min ago)`}${
-      s.service_alerts == null ? ". STM written stop notices aren't available on this feed." : `, ${s.service_alerts} STM stop notices`}.</p>
-    <p style="font-size:12px">Prochain Arrêt is an unofficial app, not affiliated with or endorsed by the STM, exo or the REM.
-    Data: Société de transport de Montréal, exo, REM (CC BY 4.0). <a href="legal.html">Notice, terms, STM data &amp; privacy</a></p>
-    <p><button id="chg-key" class="ghost press">${s.live_source === "key" ? "Change API key" : "Use my own STM key (optional)"}</button></p>`;
+    <p style="font-size:12px">${tr("Live data:", "Données en direct :")} ${s.live_source === "relay" ? tr("shared Prochain Arrêt feed (no key needed)", "flux partagé de Prochain Arrêt (aucune clé requise)") : tr("your own STM key", "votre propre clé de la STM")}.
+    ${tr("Feed:", "Flux :")} ${s.realtime_error ? esc(LANG === "fr" && feedErr[s.realtime_error] || s.realtime_error)
+      : tr(`${s.vehicles ?? 0} vehicles, ${s.realtime_age ?? "?"}s old`, `${s.vehicles ?? 0} véhicules, il y a ${s.realtime_age ?? "?"} s`)}
+    · ${tr("Timetable valid until", "Horaire valide jusqu'au")} ${esc(feedEnd)}.</p>
+    <p style="font-size:12px">${tr("Disruptions:", "Perturbations :")} ${dis}${notices}.</p>
+    <p style="font-size:12px">${tr("Prochain Arrêt is an unofficial app, not affiliated with or endorsed by the STM, exo or the REM.",
+      "Prochain Arrêt est une appli non officielle, sans lien avec la STM, exo ou le REM, ni approuvée par eux.")}
+    ${tr("Data:", "Données :")} Société de transport de Montréal, exo, REM (CC BY 4.0). <a href="legal.html">${tr("Notice, terms, STM data &amp; privacy", "Avis, conditions, données de la STM et confidentialité")}</a></p>
+    ${langSwitch()}
+    <p><button id="chg-key" class="ghost press">${s.live_source === "key" ? tr("Change API key", "Changer la clé API") : tr("Use my own STM key (optional)", "Utiliser ma propre clé de la STM (facultatif)")}</button></p>`;
   $("#chg-key").onclick = () => keyDialog();
+  wireLang($("#about"));
   $("#about").showModal();
 };
 
+/* ---------------------------------------------------------------- welcome (first launch)
+ * Pick a language and agree to the terms once. Shown again only if the terms change
+ * (bump TERMS_VERSION when legal.html changes in a way people must re-accept). */
+const TERMS_VERSION = "2026-12-06";
+function welcome() {
+  if (localStorage.getItem("paTerms") === TERMS_VERSION) return Promise.resolve();
+  const TXT = {
+    fr: { hi: "Bienvenue", lang: "Langue", sum: [
+      ["Appli indépendante", "Prochain Arrêt n'est ni créée ni approuvée par la STM, exo ou le REM."],
+      ["Des estimations", "Les heures et positions peuvent être fausses. Vérifiez les sources officielles pour un trajet important."],
+      ["Votre vie privée", "Aucun compte, aucun suivi. Votre position est facultative et ne quitte jamais votre téléphone."]],
+      agree: `J'ai lu et j'accepte les <a href="legal.html#conditions" target="_blank" rel="noopener">conditions d'utilisation</a> et la <a href="legal.html#confidentialite" target="_blank" rel="noopener">politique de confidentialité</a>.`,
+      go: "Continuer" },
+    en: { hi: "Welcome", lang: "Language", sum: [
+      ["Independent app", "Prochain Arrêt is not made or endorsed by the STM, exo or the REM."],
+      ["Estimates only", "Times and positions can be wrong. Check official sources for important trips."],
+      ["Your privacy", "No account, no tracking. Your location is optional and never leaves your phone."]],
+      agree: `I have read and agree to the <a href="legal.html#conditions" target="_blank" rel="noopener">Terms of use</a> and the <a href="legal.html#confidentialite" target="_blank" rel="noopener">Privacy policy</a>.`,
+      go: "Continue" },
+  };
+  let lang = LANG;
+  const el = document.createElement("div");
+  el.id = "welcome";
+  el.setAttribute("role", "dialog"); el.setAttribute("aria-modal", "true"); el.setAttribute("aria-labelledby", "wel-hi");
+  document.body.appendChild(el);
+  $("#app").setAttribute("aria-hidden", "true");
+  return new Promise((done) => {
+    const draw = () => {
+      const t = TXT[lang], agreed = el.querySelector("#wel-ok")?.checked || false;
+      document.documentElement.lang = lang;
+      el.innerHTML = `<div class="wel-card">
+        <img class="wel-logo" src="icons/logo.svg" alt="" width="64" height="64">
+        <h1 id="wel-hi">${t.hi}</h1>
+        <div class="wel-brand">Prochain <b>Arrêt</b></div>
+        <div class="lang-seg wel-lang" role="group" aria-label="${t.lang}">
+          <button class="press ${lang === "fr" ? "on" : ""}" data-l="fr" aria-pressed="${lang === "fr"}">Français</button>
+          <button class="press ${lang === "en" ? "on" : ""}" data-l="en" aria-pressed="${lang === "en"}">English</button>
+        </div>
+        <ul class="wel-sum">${t.sum.map(([h, p]) => `<li><b>${h}</b><span>${p}</span></li>`).join("")}</ul>
+        <label class="wel-agree"><input type="checkbox" id="wel-ok" ${agreed ? "checked" : ""}><span>${t.agree}</span></label>
+        <button id="wel-go" class="wel-go press" ${agreed ? "" : "disabled"}>${t.go}</button>
+      </div>`;
+      el.querySelectorAll("[data-l]").forEach((b) => (b.onclick = () => { lang = b.dataset.l; draw(); el.querySelector(`[data-l="${lang}"]`).focus(); }));
+      el.querySelector("#wel-ok").onchange = (e) => { el.querySelector("#wel-go").disabled = !e.target.checked; };
+      el.querySelector("#wel-go").onclick = () => {
+        if (!el.querySelector("#wel-ok").checked) return;
+        localStorage.setItem("paTerms", TERMS_VERSION);
+        localStorage.setItem("paTermsAt", new Date().toISOString());
+        if (lang !== LANG) return setLang(lang);   // reloads in the chosen language
+        localStorage.setItem("paLang", lang);
+        el.classList.add("out");
+        $("#app").removeAttribute("aria-hidden");
+        setTimeout(() => el.remove(), 350);
+        done();
+      };
+    };
+    draw();
+    el.querySelector(".wel-lang .on").focus();
+  });
+}
+
 /* ---------------------------------------------------------------- boot */
 (async () => {
-  panel.innerHTML = `<div class="finding"><div class="radar"></div>Loading timetable…</div>`;
-  try { await Engine.load(); } catch (e) {
-    panel.innerHTML = `<div class="empty">Couldn't load the timetable.<br><small>${esc(e.message)}</small><br><br>Check your connection and reopen the app.</div>`;
+  panel.innerHTML = `<div class="finding"><div class="radar"></div>${tr("Loading timetable…", "Chargement de l'horaire…")}</div>`;
+  const loading = Engine.load();   // download the timetable while the welcome screen is up
+  loading.catch(() => {});
+  await welcome();
+  try { await loading; } catch (e) {
+    panel.innerHTML = `<div class="empty">${tr("Couldn't load the timetable.", "Impossible de charger l'horaire.")}<br><small>${esc(e.message)}</small><br><br>${
+      tr("Check your connection and reopen the app.", "Vérifiez votre connexion et rouvrez l'appli.")}</div>`;
     return;
   }
   state.view = { type: "home" };
@@ -1132,7 +1259,7 @@ $("#status").onclick = () => {
   initLocation();
   render({ first: true });
   loadVehicles(); loadStatus();
-  if (!Engine.liveSource()) keyDialog(true);   // only if there's no shared feed configured
+  if (!Engine.liveSource()) keyDialog();   // only if there's no shared feed configured
   setInterval(loadVehicles, 12000);
   setInterval(loadStatus, 20000);
   setInterval(applyTheme, 60000);   // sunrise / sunset
