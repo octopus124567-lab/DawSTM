@@ -696,3 +696,10 @@ html.dark .fab { background: var(--black); box-shadow: 0 0 0 1px var(--line), 0 
   #app.dragging #sheet, #app.dragging .leaflet-bottom { transition: none !important; }
 }
 .leaflet-vehgl-pane, .leaflet-vehgl-pane * { pointer-events: none !important; }
+
+/* ================================================================ v11: metro frequency, legal link */
+.big.freq { font-size: 26px; letter-spacing: -1px; white-space: nowrap; }
+.big.freq small:first-child { font-size: 12px; letter-spacing: 0; margin-right: 3px; font-weight: 600; }
+.leaflet-control-attribution a[href="legal.html"] { font-weight: 600; }
+.up-time .big.freq, .dep .times .big.freq { font-size: 19px; letter-spacing: -.5px; }
+.up-time .big.freq small:first-child, .dep .times .big.freq small:first-child { display: block; margin: 0 0 -2px; }

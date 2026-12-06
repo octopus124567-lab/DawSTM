@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Avis, conditions et confidentialité · Prochain Arrêt</title>
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <link rel="icon" href="icons/logo.svg" type="image/svg+xml">
+  <style>
+    :root { --bg: #fff; --ink: #050517; --ink-2: rgba(5,5,23,.68); --line: rgba(5,5,23,.12); --accent: #CF5C36; --card: #faf6ee; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #050517; --ink: #EFC88B; --ink-2: rgba(239,200,139,.72); --line: rgba(239,200,139,.16); --card: #0e0e24; } }
+    html { background: var(--bg); color: var(--ink); }
+    body { margin: 0 auto; max-width: 720px; padding: calc(env(safe-area-inset-top) + 18px) 20px 60px;
+      font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    header { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+    header img { width: 40px; height: 40px; border-radius: 10px; }
+    h1 { font-size: 24px; margin: 0; letter-spacing: -.3px; }
+    h2 { font-size: 19px; margin: 34px 0 6px; padding-top: 14px; border-top: 1px solid var(--line); }
+    h3 { font-size: 16px; margin: 20px 0 4px; }
+    p, li { color: var(--ink-2); }
+    strong { color: var(--ink); }
+    a { color: var(--accent); }
+    .lang { font-size: 14px; }
+    .note { background: var(--card); border-left: 4px solid var(--accent); padding: 10px 14px; border-radius: 8px; margin: 14px 0; }
+    .en { margin-top: 10px; font-size: 15px; }
+    .en::before { content: "EN · "; font-weight: 700; color: var(--accent); }
+    table { border-collapse: collapse; width: 100%; font-size: 14px; margin: 10px 0; }
+    th, td { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); vertical-align: top; color: var(--ink-2); }
+    th { color: var(--ink); }
+    .back { display: inline-block; margin-top: 30px; font-weight: 700; }
+    small { color: var(--ink-2); }
+  </style>
+</head>
+<body>
+  <header>
+    <img src="icons/pa-icon-192.png" alt="">
+    <div><h1>Prochain Arrêt</h1><div class="lang">Avis, conditions, données et confidentialité · Notice, terms, data and privacy</div></div>
+  </header>
+  <p><small>Dernière mise à jour : 6 décembre 2026 · Last updated: December 6, 2026</small></p>
+
+  <div class="note">
+    <strong>Application non officielle.</strong> Prochain Arrêt est un projet indépendant. Elle n'est ni produite, ni cautionnée,
+    ni associée à la Société de transport de Montréal (STM), à exo, au Réseau express métropolitain (REM) ou à l'ARTM,
+    et les opinions qui y sont exprimées ne sont pas les leurs.
+    <div class="en"><strong>Unofficial app.</strong> Prochain Arrêt is an independent project. It is not produced or endorsed by,
+    nor associated with, the Société de transport de Montréal (STM), exo, the Réseau express métropolitain (REM) or ARTM,
+    and any opinions in it are not theirs.</div>
+  </div>
+
+  <!-- ============================================================ terms -->
+  <h2 id="conditions">1. Conditions d'utilisation · Terms of use</h2>
+  <p>Prochain Arrêt est gratuite et fournie « telle quelle », sans garantie. Les heures affichées sont des
+    <strong>estimations</strong> : elles proviennent d'horaires publiés, de positions GPS en direct et d'un modèle de prédiction,
+    et peuvent être inexactes, en retard ou indisponibles. Pour un déplacement important, vérifiez auprès des sources officielles
+    (<a href="https://www.stm.info" rel="noopener">stm.info</a>, <a href="https://exo.quebec" rel="noopener">exo.quebec</a>,
+    <a href="https://rem.info" rel="noopener">rem.info</a>). Le développeur ne peut être tenu responsable d'un dommage découlant
+    de l'utilisation de l'application, d'une correspondance manquée ou d'une interruption du service, qui peut être modifié
+    ou arrêté à tout moment.</p>
+  <p>Les noms, numéros et couleurs des lignes servent uniquement à identifier les services; les marques de commerce appartiennent
+    à leurs propriétaires. L'application n'utilise aucun logo de la STM, d'exo ou du REM.</p>
+  <p class="en">Prochain Arrêt is free and provided "as is", without warranty. The times shown are <strong>estimates</strong> built
+    from published timetables, live GPS positions and a prediction model; they can be wrong, late or unavailable. For an important
+    trip, check the official sources above. The developer is not liable for any damage arising from the use of the app, a missed
+    connection, or an interruption of the service, which may change or stop at any time. Line names, numbers and colours are used
+    only to identify services; trademarks belong to their owners. The app uses no STM, exo or REM logo.</p>
+
+  <!-- ============================================================ STM data -->
+  <h2 id="donnees-stm">2. Données de la STM · STM data</h2>
+  <p>L'application utilise les <a href="https://www.stm.info/fr/a-propos/developpeurs" rel="noopener">données ouvertes de la STM</a>,
+    offertes sous licence <a href="https://creativecommons.org/licenses/by/4.0/deed.fr" rel="noopener">Creative Commons Attribution 4.0 (CC BY 4.0)</a>.
+    <strong>Source : Société de transport de Montréal.</strong> Les données sont fournies par la STM telles quelles, sans garantie
+    d'exactitude ni de disponibilité.</p>
+
+  <h3>Quelles données · Which data</h3>
+  <table>
+    <tr><th>Jeu de données · Dataset</th><th>Contenu · Contents</th><th>Fréquence · How often</th></tr>
+    <tr><td>Horaires GTFS (statique)<br><small>GTFS schedules</small></td>
+      <td>Lignes, arrêts, horaires planifiés, tracés<br><small>Routes, stops, planned times, shapes</small></td>
+      <td>Incluses dans l'app, mises à jour quand la STM publie un nouvel horaire<br><small>Bundled in the app, updated when STM publishes a new schedule</small></td></tr>
+    <tr><td>GTFS-realtime : positions des véhicules<br><small>Vehicle positions</small></td>
+      <td>Numéro de véhicule, position GPS, ligne, voyage, direction, niveau d'achalandage<br><small>Vehicle number, GPS position, route, trip, heading, crowding level</small></td>
+      <td>Toutes les 20 s quand l'app est ouverte à l'écran<br><small>Every 20 s while the app is open on screen</small></td></tr>
+    <tr><td>GTFS-realtime : mises à jour des voyages<br><small>Trip updates</small></td>
+      <td>Voyages annulés et arrêts non desservis (détours, arrêts déplacés)<br><small>Cancelled trips and skipped stops (detours, moved stops)</small></td>
+      <td>Toutes les 4 min quand l'app est ouverte<br><small>Every 4 min while the app is open</small></td></tr>
+    <tr><td>API i3 : état du service<br><small>Service status</small></td>
+      <td>Avis écrits sur les arrêts et le service<br><small>Written stop and service notices</small></td>
+      <td>Seulement si la clé utilisée y est abonnée (pas actuellement)<br><small>Only if the key used is subscribed (not currently)</small></td></tr>
+  </table>
+
+  <h3>Comment elles sont recueillies · How they are collected</h3>
+  <p>Les données en temps réel passent par un relais (un « Worker » Cloudflare) qui interroge la STM avec une seule clé d'accès
+    appartenant au développeur. Le relais garde en mémoire la dernière copie de chaque flux (15 s pour les positions, 60 s pour les
+    voyages, 2 min pour les avis) et la remet à tous les utilisateurs; si la STM est momentanément inaccessible, la dernière copie
+    valide (jusqu'à 10 min) est servie. <strong>Rien n'est enregistré sur disque ni journalisé.</strong> Si vous entrez votre propre clé
+    de la STM, votre appareil interroge la STM directement et votre clé reste sur votre appareil.</p>
+  <p class="en">Live data goes through a relay (a Cloudflare Worker) that queries the STM with one access key belonging to the developer.
+    The relay keeps the latest copy of each feed in memory (15 s for positions, 60 s for trips, 2 min for notices) and hands it to every
+    user; if the STM is briefly unreachable, the last good copy (up to 10 min old) is served. <strong>Nothing is written to disk or logged.</strong>
+    If you enter your own STM key, your device queries the STM directly and your key stays on your device.</p>
+
+  <h3>Ce que l'application en fait · What the app does with them</h3>
+  <ul>
+    <li>Les heures marquées d'une icône de direct sont <strong>calculées par Prochain Arrêt</strong> à partir de la position GPS des
+      autobus; elles ne proviennent pas de la STM. <span lang="en">Times with the live icon are <strong>calculated by Prochain Arrêt</strong>
+      from bus GPS positions; they do not come from the STM.</span></li>
+    <li>Le modèle de prédiction des retards a été entraîné sur des positions d'autobus enregistrées à partir du flux GTFS-realtime
+      de la STM pendant 30 jours, entre le 12 octobre et le 1<sup>er</sup> décembre 2026. <span lang="en">The delay model was trained on bus
+      positions recorded from the STM GTFS-realtime feed over 30 days between October 12 and December 1, 2026.</span></li>
+    <li><strong>Métro :</strong> selon les conditions de la STM, ses horaires de métro sont indicatifs et ne peuvent servir à développer
+      une application d'horaires de métro. L'application affiche donc seulement la fréquence approximative des trains
+      (« aux 3 à 5 min »), sans compte à rebours ni position des trains. <span lang="en"><strong>Metro:</strong> under the STM's terms its metro
+      timetables are indicative only and may not be used to build a metro-schedule app, so the app shows only an approximate train
+      frequency, with no countdowns or train positions.</span></li>
+  </ul>
+
+  <h3>Aucune donnée personnelle · No personal information</h3>
+  <p>Les données de la STM décrivent les véhicules et le service, jamais les usagers : elles ne contiennent aucun renseignement
+    personnel. L'application n'envoie à la STM aucune information sur vous.</p>
+  <p class="en">STM data describes vehicles and service, never riders: it contains no personal information. The app sends the STM
+    no information about you.</p>
+
+  <!-- ============================================================ other sources -->
+  <h2 id="sources">3. Autres sources et logiciels · Other sources and software</h2>
+  <ul>
+    <li><strong>exo</strong> : horaires des trains de banlieue, <a href="https://exo.quebec/fr/a-propos/donnees-ouvertes" rel="noopener">données ouvertes</a>
+      sous licence CC BY 4.0. Source : exo. <small>Commuter train timetables, CC BY 4.0.</small></li>
+    <li><strong>REM</strong> : horaires GTFS publiés par le Réseau express métropolitain (licence CC BY 4.0). Source : REM.
+      <small>GTFS timetables published by the REM.</small></li>
+    <li><strong>Carte · Map</strong> : données © <a href="https://www.openstreetmap.org/copyright" rel="noopener">les contributeurs d'OpenStreetMap</a>,
+      disponibles sous licence ODbL; tuiles <a href="https://openmaptiles.org" rel="noopener">OpenMapTiles</a> servies par
+      <a href="https://openfreemap.org" rel="noopener">OpenFreeMap</a>; police Noto Sans (SIL OFL).</li>
+    <li><strong>Logiciels · Software</strong> : <a href="https://leafletjs.com" rel="noopener">Leaflet</a> (BSD-2-Clause),
+      <a href="https://maplibre.org" rel="noopener">MapLibre GL JS</a> (BSD-3-Clause),
+      maplibre-gl-leaflet (ISC).</li>
+  </ul>
+  <p class="en">The REM, exo and map data are used under the licences above. Times for REM and exo trains come from their timetables
+    and are placed on the map from those timetables.</p>
+
+  <!-- ============================================================ privacy -->
+  <h2 id="confidentialite">4. Politique de confidentialité · Privacy policy</h2>
+  <p>Cette politique est publiée conformément à la <em>Loi sur la protection des renseignements personnels dans le secteur privé</em>
+    du Québec (Loi 25). En résumé : <strong>Prochain Arrêt ne recueille, ne conserve et ne vend aucun renseignement personnel.</strong>
+    Pas de compte, pas de témoins (cookies), pas de statistiques d'utilisation, pas de publicité.</p>
+
+  <h3>Votre position · Your location</h3>
+  <p>La localisation est <strong>désactivée par défaut</strong>. Elle ne s'active que si vous touchez « Utiliser ma position » et que vous
+    l'autorisez dans votre navigateur. Votre position sert uniquement, <strong>sur votre appareil</strong>, à trouver les arrêts proches et
+    à choisir le mode jour ou nuit; elle n'est jamais envoyée au développeur ni enregistrée. Vous pouvez la retirer en tout temps dans les
+    réglages de votre téléphone (iPhone : Réglages › Confidentialité et sécurité › Service de localisation › Sites Safari).</p>
+  <p class="en">Location is <strong>off by default</strong>. It only turns on if you tap "Use my location" and allow it in your browser.
+    It is used only <strong>on your device</strong> to find nearby stops and pick day or night mode; it is never sent to the developer or stored.
+    You can withdraw it at any time in your phone's settings.</p>
+
+  <h3>Ce qui reste sur votre appareil · What stays on your device</h3>
+  <p>Vos lignes et arrêts épinglés, votre choix de localisation, votre clé STM facultative et une copie hors ligne de l'application sont
+    gardés uniquement dans le stockage de votre navigateur. Pour tout effacer, supprimez l'application de l'écran d'accueil ou effacez
+    les données du site dans les réglages du navigateur.</p>
+  <p class="en">Your pinned lines and stops, your location choice, your optional STM key and an offline copy of the app are kept only in
+    your browser's storage. To erase them, remove the app from your home screen or clear the site's data in your browser settings.</p>
+
+  <h3>Services qui reçoivent des données techniques · Services that receive technical data</h3>
+  <p>Comme pour tout site web, votre appareil communique avec les services ci-dessous, qui reçoivent votre adresse IP et des informations
+    techniques (navigateur, heure de la demande). Certains sont situés hors du Québec. Le développeur ne reçoit pas ces informations.</p>
+  <table>
+    <tr><th>Service</th><th>Rôle · Role</th></tr>
+    <tr><td>GitHub Pages (GitHub, États-Unis)</td><td>Héberge l'application · Hosts the app</td></tr>
+    <tr><td>Cloudflare (relais · relay)</td><td>Transmet les données en temps réel de la STM; aucun journal n'est conservé par le relais · Relays STM live data; the relay keeps no logs</td></tr>
+    <tr><td>OpenFreeMap</td><td>Fournit les tuiles de la carte pour la zone affichée · Serves map tiles for the area shown</td></tr>
+    <tr><td>unpkg</td><td>Fournit les bibliothèques Leaflet et MapLibre · Serves the map libraries</td></tr>
+    <tr><td>STM</td><td>Seulement si vous utilisez votre propre clé · Only if you use your own key</td></tr>
+  </table>
+
+  <h3>Responsable et questions · Person in charge and questions</h3>
+  <p>Le responsable de la protection des renseignements personnels est le développeur de Prochain Arrêt. Pour toute question, demande
+    d'accès ou plainte : <a href="https://github.com/octopus124567-lab/DawSTM/issues" rel="noopener">github.com/octopus124567-lab/DawSTM/issues</a>.
+    Vous pouvez aussi vous adresser à la <a href="https://www.cai.gouv.qc.ca" rel="noopener">Commission d'accès à l'information du Québec</a>.
+    Toute modification de cette politique sera indiquée par la date de mise à jour ci-dessus.</p>
+  <p class="en">The person in charge of protecting personal information is the developer of Prochain Arrêt. For questions, access requests
+    or complaints, use the link above. You can also contact Québec's Commission d'accès à l'information. Changes to this policy are shown by
+    the update date at the top.</p>
+
+  <!-- ============================================================ security -->
+  <h2 id="securite">5. Sécurité · Security</h2>
+  <ul>
+    <li>Toutes les connexions sont chiffrées (HTTPS). <small>All connections are encrypted.</small></li>
+    <li>Aucune clé ni aucun secret n'est inclus dans l'application; la clé de la STM du relais est un secret chiffré chez Cloudflare.
+      <small>No keys or secrets ship in the app; the relay's STM key is an encrypted Cloudflare secret.</small></li>
+    <li>Le relais ne répond qu’à l’application elle-même et limite le nombre de demandes par adresse Internet.
+      <small>The relay only answers the app itself and limits requests per internet address.</small></li>
+    <li>Une politique de sécurité du contenu (CSP) limite les sources de code et de données, et les bibliothèques externes sont
+      vérifiées par empreinte (SRI). <small>A Content Security Policy limits code and data sources, and external libraries are
+      checked by hash (SRI).</small></li>
+  </ul>
+  <p>Pour signaler une faille de sécurité, écrivez sur la <a href="https://github.com/octopus124567-lab/DawSTM/issues" rel="noopener">page
+    des problèmes du projet</a> sans y publier les détails sensibles; le développeur vous proposera un moyen privé.
+    <span lang="en">To report a security issue, post on the project's issues page without the sensitive details; the developer will
+    offer a private channel.</span></p>
+
+  <a class="back" href="./">← Retour à l'application · Back to the app</a>
+</body>
+</html>

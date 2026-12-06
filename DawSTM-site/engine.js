@@ -574,6 +574,33 @@ const Engine = (() => {
       vehicle: d.vehicle, wheelchair: A.tripWc[d.t] === 1, canceled: !!d.canceled, skips_stop: !!d.skip };
   }
   const serving = (d) => !d.canceled && !d.skip;
+
+  /* Metro: STM's open-data terms say its metro schedules are only indicative (for working out trip
+   * lengths) and may not be used to build a metro-schedule app. So the metro shows how often trains
+   * run ("every 3-5 min") instead of timetable countdowns, and no timetable-placed trains on the map.
+   * Set METRO_TIMES to true only with written permission from the STM. */
+  const METRO_TIMES = false;
+  const isMetroDep = (d) => !METRO_TIMES && kindOf(routeIdx[A.tripRoute[d.t]]) === "metro";
+  // one entry standing for all of a metro line's departures (one direction, one platform)
+  function freqJson(ds) {
+    const t = ds.map((d) => d.sched).sort((a, b) => a - b), gaps = [];
+    for (let i = 1; i < Math.min(t.length, 8); i++) gaps.push((t[i] - t[i - 1]) / 60);
+    const lo = gaps.length ? Math.max(1, Math.round(Math.min(...gaps))) : null;
+    const hi = gaps.length ? Math.max(lo, Math.round(Math.max(...gaps))) : null;
+    return { ...depJson(ds[0]), trip_id: null, sched: null, eta: Math.round(now()), eta_low: null, eta_high: null,
+      source: "frequency", freq: lo ? [lo, hi] : null, delay_min: null, typical_delay: null, vehicle: null };
+  }
+  // a departure list with each metro line+direction+platform folded into one frequency entry
+  function depsOut(deps) {
+    const out = [], runs = new Map();
+    for (const d of deps) {
+      if (!isMetroDep(d)) { out.push(d); continue; }
+      const k = A.tripRoute[d.t] + ":" + A.tripDir[d.t] + ":" + d.si;
+      if (!runs.has(k)) { const run = []; runs.set(k, run); out.push(run); }
+      runs.get(k).push(d);
+    }
+    return out.map((x) => (Array.isArray(x) ? freqJson(x) : depJson(x)));
+  }
   function vehJson(v) {
     return { id: v.id, trip_id: v.trip_id, route_id: v.route_id, lat: v.lat, lon: v.lon, bearing: v.bearing,
       delay: v.delay == null ? null : Math.round(v.delay * 10) / 10, occupancy: v.occupancy,
@@ -621,7 +648,8 @@ const Engine = (() => {
         else { issue.alt = null; issue.partial = true; }   // some buses still stop here: the times shown are those
       }
       out.push({ route: j.route, direction_id: j.direction_id, headsign: j.headsign,
-        stop: stopBrief(stops[g.si]), distance: Math.round(g.dist), departures: ds.map(depJson), issue });
+        stop: stopBrief(stops[g.si]), distance: Math.round(g.dist),
+        departures: isMetroDep(ds[0]) ? [freqJson(g.deps)] : ds.map(depJson), issue });
     }
     out.sort((a, b) => RANK[a.route.type] - RANK[b.route.type] ||
       Math.floor(a.distance / 150) - Math.floor(b.distance / 150) || a.departures[0].eta - b.departures[0].eta);
@@ -643,7 +671,7 @@ const Engine = (() => {
     const routes = [...rs].map((r) => routeIdx[r]).sort((a, b) => a.short.length - b.short.length || (a.short < b.short ? -1 : 1));
     const issues = [];
     for (const x of ids) for (const it of stopIssues(x)) if (!issues.some((o) => o.route.route_id === it.route.route_id)) issues.push(it);
-    return { stop: stopBrief(s), routes: routes.map(brief), departures: deps.slice(0, 40).map(depJson), issues };
+    return { stop: stopBrief(s), routes: routes.map(brief), departures: depsOut(deps).slice(0, 40), issues };
   }
 
   function route(id) {
@@ -660,7 +688,12 @@ const Engine = (() => {
     const ri = routeIdx.indexOf(r);
     const deps = enrich(departures(d.stops, 4500).filter((x) => A.tripRoute[x.t] === ri && A.tripDir[x.t] === dir));
     const first = {};
-    for (const x of deps.filter(serving).sort((a, b) => a.eta - b.eta)) first[stops[x.si].id] ??= depJson(x);
+    const ok = deps.filter(serving).sort((a, b) => a.eta - b.eta);
+    if (ok.length && isMetroDep(ok[0])) {
+      const by = new Map();
+      for (const x of ok) { if (!by.has(x.si)) by.set(x.si, []); by.get(x.si).push(x); }
+      for (const [si, ds] of by) first[stops[si].id] = freqJson(ds);
+    } else for (const x of ok) first[stops[x.si].id] ??= depJson(x);
     // stops on this line that buses are skipping right now
     first._skipped = {};
     for (const i of d.stops) { const sk = skipTrips(stops[i], r); if (sk && sk.size) first._skipped[stops[i].id] = sk.size; }
@@ -674,8 +707,8 @@ const Engine = (() => {
     const ri = routeIdx.indexOf(r);
     const deps = enrich(departures([s.i], 4 * 3600)
       .filter((x) => A.tripRoute[x.t] === ri && A.tripDir[x.t] === dir))
-      .sort((a, b) => a.eta - b.eta).slice(0, n);
-    return { stop: stopBrief(s), departures: deps.map(depJson), issue: stopIssues(s, r)[0] || null };
+      .sort((a, b) => a.eta - b.eta);
+    return { stop: stopBrief(s), departures: depsOut(deps).slice(0, n), issue: stopIssues(s, r)[0] || null };
   }
 
   function trip(id) {
@@ -738,7 +771,9 @@ const Engine = (() => {
 
   function vehicles(rid) {
     const buses = [...RT.vehicles.values()].filter((v) => !rid || v.route_id === rid).map(vehJson);
-    const metro = metroPositions().filter((m) => !rid || m.route_id === rid);
+    // REM and exo trains are placed from their timetables; STM metro trains only with METRO_TIMES
+    const metro = metroPositions().filter((m) => (!rid || m.route_id === rid) &&
+      (METRO_TIMES || kindOf(routeById.get(m.route_id) || {}) !== "metro"));
     const routes = {};
     for (const v of [...buses, ...metro]) { const r = routeById.get(v.route_id); if (r) routes[v.route_id] = brief(r); }
     return { buses, metro, routes };

@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Prochain Arrêt</title>
   <meta name="theme-color" content="#FFFFFF">
+  <!-- security: only these sources may run code or be contacted; no inline scripts -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com; img-src 'self' data: blob: https://tiles.openfreemap.org https://tile.openstreetmap.org; font-src 'self' data:; connect-src 'self' https://prochain-arret.prochainarret.workers.dev https://api.stm.info https://tiles.openfreemap.org https://tile.openstreetmap.org https://unpkg.com; worker-src 'self' blob:; child-src blob:; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="description" content="Prochain Arrêt: live Montréal bus, metro, REM and exo times with delay predictions">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/logo.svg" type="image/svg+xml"><link rel="alternate icon" href="icons/favicon-64.png">
@@ -13,8 +16,8 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Prochain Arrêt">
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous">
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" integrity="sha384-MinO0mNliZ3vwppuPOUnGa+iq619pfMhLVUXfC4LHwSCvF9H+6P/KO4Q7qBOYV5V" crossorigin="anonymous">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -46,29 +49,13 @@
     </button>
   </div>
   <dialog id="about"></dialog>
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
-  <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.0.22/leaflet-maplibre-gl.js"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js" integrity="sha384-SYKAG6cglRMN0RVvhNeBY0r3FYKNOJtznwA0v7B5Vp9tr31xAHsZC0DqkQ/pZDmj" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.0.22/leaflet-maplibre-gl.js" integrity="sha384-4CB9Vtol9LN6lGgBCvmPLbUEZwilrqIvPieSRurgAXAB7FVJaLS9n8WyAIA5wjQ+" crossorigin="anonymous"></script>
   <!-- dev only: dev_server.py serves your key here; on the real site this 404s harmlessly -->
-  <script src="config.local.js" onerror="void 0"></script>
+  <script src="config.local.js"></script>
   <script src="engine.js"></script>
   <script src="app.js"></script>
-  <script>
-    // Install/refresh the offline copy. When a new version is uploaded, the app
-    // downloads it in the background and reloads itself once it's ready.
-    if ("serviceWorker" in navigator && window.isSecureContext) {
-      const hadController = !!navigator.serviceWorker.controller;
-      navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((reg) => {
-        // home-screen apps resume without reloading, so check for updates on every return
-        document.addEventListener("visibilitychange", () => {
-          if (document.visibilityState === "visible") reg.update().catch(() => {});
-        });
-      }).catch(console.warn);
-      let reloading = false;
-      navigator.serviceWorker.addEventListener("controllerchange", () => {
-        if (hadController && !reloading) { reloading = true; location.reload(); }
-      });
-    }
-  </script>
+  <script src="boot.js"></script>
 </body>
 </html>

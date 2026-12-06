@@ -6,7 +6,7 @@ const TZ = "America/Montreal";
 const api = async (p) => Engine.api(p);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const bootAt = Date.now();
+let bootAt = Date.now();
 
 const state = {
   gps: null, gpsState: "pending", lastNearby: null,
@@ -20,7 +20,8 @@ document.addEventListener("touchstart", () => {}, { passive: true });
 /* ---------------------------------------------------------------- map */
 const map = L.map("map", { zoomControl: false, zoomSnap: 0.25 }).setView(DEFAULT_LOC, 13);
 map.attributionControl.setPrefix(false);
-const DATA_CREDIT = "Data: STM, exo, REM";
+// data licences (CC BY 4.0) need the sources named; STM's terms also ask that unofficial apps say so
+const DATA_CREDIT = 'Data: STM, exo, REM · <a href="legal.html">Unofficial app · Legal</a>';
 
 /* ---------------------------------------------------------------- light / dark from the sun
  * Dark once the sun is below the horizon where you are (sunset to sunrise), light while it's up.
@@ -93,14 +94,14 @@ function applyTheme(force = false) {
   const gl = (() => { try { return !!document.createElement("canvas").getContext("webgl"); } catch { return false; } })();
   if (gl && window.maplibregl && L.maplibreGL) {
     baseGL = L.maplibreGL({ style: Theme.dark ? STYLE.dark : STYLE.light, interactive: false,
-      attribution: `<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank">OSM</a> · ${DATA_CREDIT}` }).addTo(map);
+      attribution: `<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> <a href="https://openmaptiles.org" target="_blank" rel="noopener">© OpenMapTiles</a> <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a> · ${DATA_CREDIT}` }).addTo(map);
     const ml = baseGL.getMaplibreMap();
     // repaint as soon as the style arrives (not after every tile has loaded)
     if (ml.isStyleLoaded()) tuneMap(ml); else ml.once("style.load", () => tuneMap(ml));
   } else {
     document.body.classList.add("raster");
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19,
-      attribution: `© <a href="https://www.openstreetmap.org/copyright">OSM</a> · ${DATA_CREDIT}` }).addTo(map);
+      attribution: `<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a> · ${DATA_CREDIT}` }).addTo(map);
   }
 })();
 // every line, faint, under everything else
@@ -270,7 +271,13 @@ function distM(a, b) {
 const here = () => state.gps || DEFAULT_LOC;
 
 function delayClass(d) { return d == null ? "" : d >= 5 ? "vlate" : d >= 1.5 ? "late" : ""; }
+// metro: how often trains run (STM's terms don't allow metro timetable countdowns)
+const freqText = (d) => (d.freq ? (d.freq[0] === d.freq[1] ? `every ${d.freq[0]} min` : `every ${d.freq[0]}–${d.freq[1]} min`) : "few trains now");
 function bigTime(d) {
+  if (d.source === "frequency") {
+    return d.freq ? `<div class="big freq"><small>every</small>${d.freq[0] === d.freq[1] ? d.freq[0] : `${d.freq[0]}–${d.freq[1]}`}<small>min</small></div>`
+      : `<div class="big freq" style="font-size:16px">few trains</div>`;
+  }
   const m = minsTo(d.eta);
   const cls = isRT(d) ? `rt ${delayClass(d.delay_min)}` : "";
   const ico = isRT(d) ? RT_ICON : "";
@@ -290,6 +297,7 @@ function delayTag(d) {
   return `<span class="tag ${x >= 5 ? "vlate" : "late"}">${Math.round(x)} min late</span>`;
 }
 function sourceChip(d) {
+  if (d.source === "frequency") return `<span class="src sched" title="Approximate train frequency">Frequency</span>`;
   return isRT(d)
     ? `<span class="src live" title="Predicted from the bus's live GPS position">${RT_ICON}Live GPS</span>`
     : `<span class="src sched" title="No live position yet: timetable time">Schedule</span>`;
@@ -386,7 +394,7 @@ async function renderPinned(box) {
       const warn = d.issues.length ? `<div class="nl-warn">${WARN_ICON}<span>${issueTitle(d.issues[0])} for ${d.issues.map((x) => esc(x.route.short_name)).join(", ")}</span></div>` : "";
       return `<div class="nl-line"><div class="nl-id"><span class="lm stopmark">${STOP_ICON}</span></div><div class="nl-dirs">
         <div class="nl-dir" data-pin="${i}"><div class="nl-to"><div class="nl-head">${esc(d.stop.name)}</div>
-          <div class="nl-then">${deps.slice(1).map((x) => (minsTo(x.eta) < 60 ? `${esc(x.route.short_name)} in ${minsLabel(x.eta)} min` : `${esc(x.route.short_name)} at ${clock(x.eta)}`)).join(" · ") || "No departures soon"}</div>${warn}</div>
+          <div class="nl-then">${deps.slice(1).map((x) => (x.source === "frequency" ? `${esc(x.route.short_name)} ${freqText(x)}` : minsTo(x.eta) < 60 ? `${esc(x.route.short_name)} in ${minsLabel(x.eta)} min` : `${esc(x.route.short_name)} at ${clock(x.eta)}`)).join(" · ") || "No departures soon"}</div>${warn}</div>
         <div class="nl-min">${deps[0] ? `<div class="pin-first">${esc(deps[0].route.short_name)}</div>${bigTime(deps[0])}` : ""}</div></div></div></div>`;
     } catch { return ""; }
   }));
@@ -532,6 +540,7 @@ function startGPS() {
       return;
     }
     const first = !state.gps;
+    if (first) localStorage.setItem("locOn", "1");
     state.gps = ll;
     state.gpsState = "ok";
     drawMe(ll, p.coords.accuracy);
@@ -543,13 +552,29 @@ function startGPS() {
     if (e.code === 1) { state.gpsState = "denied"; if (state.view?.type === "home") render({ first: true }); }
   }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 });
 }
+/* Location is off until you turn it on (privacy by default). Once allowed, it starts by itself next time. */
+async function initLocation() {
+  let on = localStorage.getItem("locOn") === "1";
+  if (!on && navigator.permissions) {
+    try { on = (await navigator.permissions.query({ name: "geolocation" })).state === "granted"; } catch {}
+  }
+  if (on) return startGPS();
+  state.gpsState = "off";
+  if (state.view?.type === "home") render({ first: true });
+}
+function enableLocation() {
+  state.gpsState = "pending"; bootAt = Date.now();
+  startGPS();
+  if (state.view?.type === "home") render({ first: true });
+}
 $("#locate").onclick = () => {
+  if (state.gpsState === "off") return enableLocation();
   if (state.gps) flyVis(state.gps, Math.max(map.getZoom(), 16), { duration: 0.7 });
   else if (state.gpsState === "denied") locationHelp();
   if (state.view?.type === "home") render();
 };
 function locationHelp() {
-  $("#about").innerHTML = `<button class="icon-btn close press" onclick="this.closest('dialog').close()">✕</button>
+  $("#about").innerHTML = `<button class="icon-btn close press" aria-label="Close">✕</button>
     <h3>Turn on location</h3>
     <p>Prochain Arrêt uses your position only on this phone to show nearby lines.</p>
     <p>iPhone: <b>Settings › Privacy &amp; Security › Location Services › Safari Websites</b> → <b>While Using the App</b>.
@@ -587,7 +612,8 @@ async function viewHome(first) {
   }
   for (const l of lines.values()) l.dirs.sort((a, b) => a.direction_id - b.direction_id);
 
-  const banner = state.gpsState === "denied" ? `<div class="banner press" id="loc-help">Location is off, so this shows downtown. <u>Turn it on</u></div>`
+  const banner = state.gpsState === "off" ? `<div class="banner press" id="loc-on">Showing downtown. <u>Use my location</u> to see what's near you. It stays on this phone.</div>`
+    : state.gpsState === "denied" ? `<div class="banner press" id="loc-help">Location is off, so this shows downtown. <u>Turn it on</u></div>`
     : state.gpsState === "outside" ? `<div class="banner">You're outside Montréal, so this shows downtown.</div>`
     : !state.gps ? `<div class="banner">Still looking for GPS… showing downtown for now.</div>` : "";
 
@@ -624,6 +650,7 @@ async function viewHome(first) {
   panel.querySelectorAll(".nl-dir").forEach((el) => (el.onclick = () =>
     go({ type: "route", id: el.dataset.r, dir: +el.dataset.d, stop: el.dataset.s })));
   const lh = $("#loc-help"); if (lh) lh.onclick = locationHelp;
+  const lo = $("#loc-on"); if (lo) lo.onclick = enableLocation;
 }
 
 /* ---------------------------------------------------------------- line page */
@@ -707,7 +734,7 @@ async function viewRoute(v, first) {
   panel.innerHTML = `
     <div class="hero route-hero" style="--c:${color}">${badge(det.route)}
       <div><h2>${esc(det.route.long_name)}</h2>
-      <div class="meta">${isRail(det.route) ? `${KIND_LABEL[det.route.type]} · times and positions from the timetable` :
+      <div class="meta">${det.route.type === "metro" ? "Metro · approximate train frequency" : isRail(det.route) ? `${KIND_LABEL[det.route.type]} · times and positions from the timetable` :
         `${nLive} bus${nLive === 1 ? "" : "es"} live in this direction`}</div></div>${pinButton(pinOf())}</div>
     ${det.directions.length > 1 ? `<div class="seg" style="--n:${det.directions.length};--k:${di}"><span class="pill"></span>
       ${det.directions.map((x, i) => `<button class="press ${i === di ? "on" : ""}" data-d="${x.direction_id}">→ ${esc(x.label)}</button>`).join("")}</div>` : ""}
@@ -723,6 +750,7 @@ async function viewRoute(v, first) {
         <div class="up-mid">
           <div class="up-line1">${isOff(x) ? offTag(x) : sourceChip(x) + delayTag(x)}</div>
           <div class="up-line2">${[
+            x.source === "frequency" ? "Times not shown for the metro" :
             (minsTo(x.eta) < 60 ? clock(x.eta) : "") + (isRT(x) && Math.abs(x.eta - x.sched) >= 60 ? ` <s>${clock(x.sched)}</s>` : ""),
             sa, range].filter((s) => s.trim()).join(" · ")}</div>
         </div>
@@ -733,11 +761,12 @@ async function viewRoute(v, first) {
     <div class="section-title">Stops <span class="muted">· tap one to see buses there</span></div>
     <div class="line" style="--c:${color}">${D.stops.map((s, i) => {
       const t = times[s.stop_id];
-      const tt = t ? (minsTo(t.eta) >= 60 ? clock(t.eta) : `${Math.max(0, minsTo(t.eta))} min`) : "—";
+      const tt = !t ? "—" : t.source === "frequency" ? (t.freq ? `${t.freq[0] === t.freq[1] ? t.freq[0] : t.freq.join("–")} min` : "") :
+        minsTo(t.eta) >= 60 ? clock(t.eta) : `${Math.max(0, minsTo(t.eta))} min`;
       const sk = (times._skipped || {})[s.stop_id];
       return `<div class="ls press ${i < k ? "passed" : ""} ${i === k ? "mine" : ""} ${sk ? "skipped" : ""}" data-s="${esc(s.stop_id)}"><div class="rail"></div>
         <div class="name">${esc(s.name)}${i === k ? ' <span class="you">your stop</span>' : ""}${sk ? ` <span class="skip-tag">not served</span>` : ""}</div>
-        <div class="t" style="color:${t && isRT(t) ? "var(--ok)" : "inherit"}">${tt}${t ? `<small>${isRT(t) ? "live" : "sched."}</small>` : ""}</div></div>`;
+        <div class="t" style="color:${t && isRT(t) ? "var(--ok)" : "inherit"}">${tt}${t ? `<small>${t.source === "frequency" ? "between trains" : isRT(t) ? "live" : "sched."}</small>` : ""}</div></div>`;
     }).join("")}</div>`;
 
   wirePin(pinOf());
@@ -755,7 +784,7 @@ async function viewRoute(v, first) {
     }, 180);
   }));
   panel.querySelectorAll(".up").forEach((el) => (el.onclick = () =>
-    go({ type: "trip", id: up.departures[+el.dataset.i].trip_id })));
+    up.departures[+el.dataset.i].trip_id && go({ type: "trip", id: up.departures[+el.dataset.i].trip_id })));
   panel.querySelectorAll(".ls").forEach((el) => (el.onclick = () => {
     if (el.dataset.s === v.stop) return;
     v.stop = el.dataset.s;
@@ -791,7 +820,7 @@ async function viewStop(id, first) {
       <div class="times">${bigTime(x)}</div></div>`).join("") : `<div class="empty small">No departures in the next 2 hours.</div>`}</div>`;
   panel.querySelectorAll("[data-r]").forEach((el) => (el.onclick = () =>
     go({ type: "route", id: el.dataset.r, dir: null, stop: d.stop.stop_id })));
-  panel.querySelectorAll(".dep").forEach((el) => (el.onclick = () => go({ type: "trip", id: deps[+el.dataset.i].trip_id })));
+  panel.querySelectorAll(".dep").forEach((el) => (el.onclick = () => deps[+el.dataset.i].trip_id && go({ type: "trip", id: deps[+el.dataset.i].trip_id })));
   wirePin(pin);
   wireAlerts();
 }
@@ -1018,7 +1047,7 @@ async function loadStatus() {
   } catch { el.className = "status press err"; el.querySelector("span").textContent = "Offline"; }
 }
 function keyDialog(firstRun = false) {
-  $("#about").innerHTML = `<button class="icon-btn close press" onclick="this.closest('dialog').close()">✕</button>
+  $("#about").innerHTML = `<button class="icon-btn close press" aria-label="Close">✕</button>
     <h3>${firstRun ? "Bienvenue · Welcome to Prochain Arrêt" : "STM API key"}</h3>
     <p>Live bus positions normally come from Prochain Arrêt's shared feed, so no key is needed.
     If you have your own free STM key you can use it instead; it's saved only on this device.
@@ -1029,7 +1058,8 @@ function keyDialog(firstRun = false) {
       <input id="keyin" autocomplete="off" spellcheck="false" placeholder="Paste your STM API key">
       <button class="press">Save</button>
     </form>
-    <p style="font-size:12px">Without live data the app still works with timetables only.</p>`;
+    <p style="font-size:12px">Without live data the app still works with timetables only.
+    <a href="legal.html">Notice, terms, STM data &amp; privacy</a></p>`;
   $("#keyin").value = Engine.apiKey();
   $("#keyform").onsubmit = (e) => {
     e.preventDefault();
@@ -1039,6 +1069,8 @@ function keyDialog(firstRun = false) {
   };
   $("#about").showModal();
 }
+// every dialog's ✕ button
+$("#about").addEventListener("click", (e) => { if (e.target.closest(".close")) $("#about").close(); });
 $("#status").onclick = () => {
   const s = state.status || {};
   if (!s.has_key) return keyDialog();
@@ -1065,14 +1097,15 @@ $("#status").onclick = () => {
     table = `<table><tr><th>Look-ahead</th><th>Timetable</th><th>Delay holds</th><th>Model</th><th>Range hit</th></tr>${rows}</table>
       <p style="font-size:12px">Average error in minutes on days the model never trained on. "Range hit" is how often the real arrival fell inside the predicted range (target 80%).</p>`;
   }
-  $("#about").innerHTML = `<button class="icon-btn close press" onclick="this.closest('dialog').close()">✕</button>
+  $("#about").innerHTML = `<button class="icon-btn close press" aria-label="Close">✕</button>
     <h3>How predictions work</h3>
     <p>Everything runs on this phone. Live bus positions come from the STM feed every 20 s while the app is open.
     Each bus is matched to its trip to see how late it is now. ${v2
       ? `The model then adds up how long each stretch of road to your stop usually takes at this time of day
     (learned from ${s.model_days || "weeks of"} days of recorded bus positions), and a neural network corrects that using the bus's delay, speed and whether it is catching up or falling behind.`
       : `A neural network trained on ${m ? m.days : "?"} days of recorded positions predicts how that delay changes by the time it reaches your stop.`}</p>
-    <p>Metro has no live feed, so trains are placed using the timetable.</p>
+    <p>The STM metro has no live feed, and its timetable may not be used for countdowns, so the metro shows how often trains run.
+    REM and exo trains are placed using their timetables.</p>
     ${table}
     <p style="font-size:12px">Live data: ${s.live_source === "relay" ? "shared Prochain Arrêt feed (no key needed)" : "your own STM key"}.
     Feed: ${s.realtime_error ? esc(s.realtime_error) : `${s.vehicles ?? 0} vehicles, ${s.realtime_age ?? "?"}s old`}
@@ -1080,6 +1113,8 @@ $("#status").onclick = () => {
     <p style="font-size:12px">Disruptions: ${s.disruptions_age == null ? "not loaded yet" :
       `${s.skipped_stops} stops being skipped, ${s.canceled_trips} trips cancelled (updated ${Math.round(s.disruptions_age / 60)} min ago)`}${
       s.service_alerts == null ? ". STM written stop notices aren't available on this feed." : `, ${s.service_alerts} STM stop notices`}.</p>
+    <p style="font-size:12px">Prochain Arrêt is an unofficial app, not affiliated with or endorsed by the STM, exo or the REM.
+    Data: Société de transport de Montréal, exo, REM (CC BY 4.0). <a href="legal.html">Notice, terms, STM data &amp; privacy</a></p>
     <p><button id="chg-key" class="ghost press">${s.live_source === "key" ? "Change API key" : "Use my own STM key (optional)"}</button></p>`;
   $("#chg-key").onclick = () => keyDialog();
   $("#about").showModal();
@@ -1094,7 +1129,7 @@ $("#status").onclick = () => {
   }
   state.view = { type: "home" };
   drawNetwork().catch(console.warn);
-  startGPS();
+  initLocation();
   render({ first: true });
   loadVehicles(); loadStatus();
   if (!Engine.liveSource()) keyDialog(true);   // only if there's no shared feed configured
