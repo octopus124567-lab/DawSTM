@@ -4,6 +4,8 @@
 //   GET /vehicles  -> GTFS-realtime vehicle positions   (shared copy kept 15 s)
 //   GET /trips     -> GTFS-realtime trip updates         (shared copy kept 60 s)
 //   GET /alerts    -> STM service-status messages (i3)   (shared copy kept 120 s)
+//   GET /geocode?q=…&lang=fr|en -> address search (Photon, OpenStreetMap data), answers kept 1 day.
+//                  The geocoder sees only the text typed, never the user's internet address.
 //
 // However many people use the app, STM sees at most a few requests a minute from each
 // Cloudflare location. If STM is briefly down, the last good copy (up to 10 min old) is served.
@@ -35,6 +37,31 @@ function limited(ip) {
 }
 const SAFE = { "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
   "Cross-Origin-Resource-Policy": "cross-origin" };
+
+// address search: forwarded to the public Photon geocoder, limited to the Montréal region.
+// Nothing about the person is logged or stored; identical searches are answered from memory.
+const GEO_URL = "https://photon.komoot.io/api/";
+const geoCache = new Map();   // key -> { body, at }
+const GEO_TTL = 86400000;
+async function geocode(url) {
+  const q = (url.searchParams.get("q") || "").replace(/\s+/g, " ").trim().slice(0, 120);
+  const lang = url.searchParams.get("lang") === "fr" ? "fr" : "en";
+  if (q.length < 2) return { status: 400, body: '{"features":[]}' };
+  const key = lang + "|" + q.toLowerCase();
+  const hit = geoCache.get(key);
+  if (hit && Date.now() - hit.at < GEO_TTL) return { status: 200, body: hit.body };
+  const u = `${GEO_URL}?q=${encodeURIComponent(q)}&lang=${lang}&limit=7&lat=45.51&lon=-73.6&bbox=-74.4,45.2,-73.2,45.9`;
+  const r = await fetch(u, { headers: { "User-Agent": "ProchainArret-relay/1.0 (+https://github.com/octopus124567-lab/DawSTM)" } });
+  if (!r.ok) return { status: 502, body: '{"features":[]}' };
+  const j = await r.json();
+  // keep only what the app shows (name, address parts, coordinates)
+  const keep = ["name", "housenumber", "street", "postcode", "city", "district", "locality", "state", "type"];
+  const body = JSON.stringify({ features: (j.features || []).map((f) => ({ geometry: f.geometry,
+    properties: Object.fromEntries(keep.filter((k) => f.properties && f.properties[k] != null).map((k) => [k, f.properties[k]])) })) });
+  if (geoCache.size > 3000) geoCache.clear();
+  geoCache.set(key, { body, at: Date.now() });
+  return { status: 200, body };
+}
 
 function allowedOrigin(req, env) {
   const origin = req.headers.get("Origin") || "";
@@ -80,6 +107,20 @@ export default {
     const path = new URL(req.url).pathname;
     if (path === "/" || path === "/health") {
       return new Response("Prochain Arrêt relay is running.\n", { headers: { "content-type": "text/plain; charset=utf-8", ...cors } });
+    }
+    if (path === "/geocode") {
+      if (req.method !== "GET") return new Response("Method not allowed\n", { status: 405, headers: cors });
+      if (!origin) return new Response("Forbidden\n", { status: 403, headers: SAFE });
+      if (limited(req.headers.get("CF-Connecting-IP") || "?")) {
+        return new Response("Too many requests\n", { status: 429, headers: { ...cors, "Retry-After": "30" } });
+      }
+      try {
+        const g = await geocode(new URL(req.url));
+        return new Response(g.body, { status: g.status, headers: { ...cors, "content-type": "application/json; charset=utf-8",
+          "cache-control": "private, max-age=3600" } });
+      } catch (e) {
+        return new Response('{"features":[]}', { status: 502, headers: { ...cors, "content-type": "application/json" } });
+      }
     }
     const feed = FEEDS[path];
     if (!feed) return new Response("Not found\n", { status: 404, headers: cors });

@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="fr" class="lang-fr" data-title-fr="Prochain Arrêt · Transport en commun à Montréal, en temps réel" data-title-en="Prochain Arrêt · Montréal transit, live">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Prochain Arrêt · Transport en commun à Montréal, en temps réel</title>
+  <meta name="description" content="Bus, métro, REM et exo à Montréal en temps réel. Gratuit, sans compte et sans pistage.">
+  <!-- security: only these sources may run code or be contacted; no inline scripts, no trackers -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://tiles.openfreemap.org https://prochain-arret.prochainarret.workers.dev; worker-src blob:; child-src blob:; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="theme-color" content="#050517">
+  <link rel="icon" href="assets/logo.svg" type="image/svg+xml"><link rel="alternate icon" href="assets/favicon-64.png">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="assets/lang.js"></script>
+  <script src="assets/site.js" defer></script>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" integrity="sha384-MinO0mNliZ3vwppuPOUnGa+iq619pfMhLVUXfC4LHwSCvF9H+6P/KO4Q7qBOYV5V" crossorigin="anonymous">
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js" integrity="sha384-SYKAG6cglRMN0RVvhNeBY0r3FYKNOJtznwA0v7B5Vp9tr31xAHsZC0DqkQ/pZDmj" crossorigin="anonymous" defer></script>
+  <script src="assets/bg.js" defer></script>
+</head>
+<body class="home">
+<a class="skip" href="#main"><span class="fr">Aller au contenu</span><span class="en" lang="en">Skip to content</span></a>
+<header class="top">
+  <a class="brand" href="./"><img src="assets/logo.svg" alt="" width="32" height="32"><span>Prochain <b>Arrêt</b></span></a>
+  <nav aria-label="Menu">
+    <a href="why.html"><span class="fr">Pourquoi nous</span><span class="en" lang="en">Why us</span></a>
+    <a href="data.html"><span class="fr">Données</span><span class="en" lang="en">Data</span></a>
+    <button class="lang-btn" type="button"><span class="fr" lang="en">English</span><span class="en" lang="fr">Français</span></button>
+  </nav>
+</header>
+
+<div id="bg" aria-hidden="true"></div><div class="bg-shade" aria-hidden="true"></div>
+<main id="main" class="hero">
+  <img class="hero-logo" src="assets/logo.svg" alt="" width="84" height="84">
+  <h1>Prochain <b>Arrêt</b></h1>
+  <p class="lead"><span class="fr">Les bus, le métro, le REM et exo à Montréal, en temps réel.</span><span class="en" lang="en">Montréal's buses, metro, REM and exo trains, live.</span></p>
+  <div class="choose">
+    <a class="dl primary" href="android.html" data-play><svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true"><path d="M12 3.5v11.5M7 10.5l5 5 5-5M4.5 19.5h15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span><b>Android</b>
+      <small class="play-soon"><span class="fr">Installer depuis Chrome</span><span class="en" lang="en">Install from Chrome</span></small><small class="play-on">Google Play</small></span></a>
+    <a class="dl" href="ios.html"><svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true"><rect x="6.5" y="2.5" width="11" height="19" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10.5 5.2h3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="18.3" r="1" fill="currentColor"/></svg><span><b>iPhone</b><small><span class="fr">Installer depuis Safari</span><span class="en" lang="en">Install from Safari</span></small></span></a>
+  </div>
+  <p class="note"><span class="fr">Gratuit · Sans compte · Sans pistage</span><span class="en" lang="en">Free · No account · No tracking</span></p>
+</main>
+<div class="map-credit"><a href="https://www.openstreetmap.org/copyright" rel="noopener">© OpenStreetMap</a> · <a href="https://openfreemap.org" rel="noopener">OpenFreeMap</a> · <span class="fr">Positions : STM</span><span class="en" lang="en">Positions: STM</span></div>
+
+<footer class="foot"><div class="foot-in">
+  <nav aria-label="Liens">
+    <a href="why.html"><span class="fr">Pourquoi nous</span><span class="en" lang="en">Why us</span></a>
+    <a href="data.html"><span class="fr">Données</span><span class="en" lang="en">Data</span></a>
+    <a href="legal.html"><span class="fr">Mentions légales et confidentialité</span><span class="en" lang="en">Legal &amp; privacy</span></a>
+    <a href="https://github.com/octopus124567-lab/DawSTM" rel="noopener"><span class="fr">Code source</span><span class="en" lang="en">Source code</span></a>
+  </nav>
+  <p>© 2026 Prochain Arrêt · <span class="fr">Appli indépendante, non affiliée à la STM, à exo ni au REM.</span><span class="en" lang="en">Independent app, not affiliated with the STM, exo or the REM.</span></p>
+</div></footer>
+</body>
+</html>

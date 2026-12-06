@@ -816,6 +816,276 @@ const Engine = (() => {
       night: r.night, shape: r.dirs[0].shape }));
   }
 
+  /* ------------------------------------------------------------ trip planner
+   * RAPTOR (round-based public transit routing) over the whole timetable, on the phone.
+   * Walking is a first-class option: up to ~1.6 km to the first stop and from the last one,
+   * ~750 m between stops, and a walk-only route is always compared. Walking time uses straight-line
+   * distance x 1.25 (streets aren't straight) at 1.25 m/s (4.5 km/h).
+   * STM metro: its timetable may only be used for trip lengths, so a metro leg costs the expected
+   * wait (half the gap between trains) plus the ride time, and no departure time is shown. */
+  const WALK_MS = 1.25, DETOUR = 1.25, MAX_ACCESS = 1600, MAX_XFER = 750, XFER_PAD = 60, SAME_STOP_XFER = 90, ROUNDS = 6;
+  const walkSecs = (m) => Math.round((m * DETOUR) / WALK_MS);
+  let GRID = null, FP = null;
+  const GLAT = 0.008, GLON = 0.0115;   // ~890 m x ~900 m cells at Montréal's latitude
+  const cellKey = (a, b) => a * 100000 + b;
+  function buildGrid() {
+    GRID = new Map();
+    for (const s of stops) {
+      if (s.type !== 0 || !stopPats[s.i].length) continue;
+      const k = cellKey(Math.floor(s.lat / GLAT), Math.floor(s.lon / GLON));
+      if (!GRID.has(k)) GRID.set(k, []);
+      GRID.get(k).push(s.i);
+    }
+    FP = Array.from({ length: stops.length }, () => null);
+  }
+  function stopsNear(lat, lon, maxM) {
+    const out = [], r = Math.ceil(maxM / 850), a0 = Math.floor(lat / GLAT), b0 = Math.floor(lon / GLON);
+    for (let a = a0 - r; a <= a0 + r; a++) for (let b = b0 - r; b <= b0 + r; b++) {
+      for (const i of GRID.get(cellKey(a, b)) || []) {
+        const d = haversine(lat, lon, stops[i].lat, stops[i].lon);
+        if (d <= maxM) out.push([i, d]);
+      }
+    }
+    return out;
+  }
+  // stops you can walk to from stop i to change vehicles (computed when first needed)
+  function footpaths(i) {
+    if (!FP[i]) FP[i] = stopsNear(stops[i].lat, stops[i].lon, MAX_XFER).filter(([j]) => j !== i).map(([j, d]) => [j, walkSecs(d) + XFER_PAD]);
+    return FP[i];
+  }
+  const isMetroPat = (p) => !METRO_TIMES && kindOf(routeIdx[A.tripRoute[A.patTripOff[p]]]) === "metro";
+  const tTime = (t, k) => A.tripStart[t] + A.profTimes[A.profOff[A.tripProf[t]] + k];
+  // the first trip of pattern p leaving position k at or after tau (seconds from the plan day's midnight)
+  function earliestTrip(p, k, tau, svcs, cancel) {
+    let best = null;
+    const t1 = A.patTripOff[p + 1];
+    for (const [shift, svc] of svcs) {
+      const x = tau - shift;
+      for (let t = lowerBound(A.tripStart, A.patTripOff[p], t1, x - 7300); t < t1; t++) {
+        const st = A.tripStart[t];
+        if (st > x + 5 * 3600 || (best && st + shift > best.dep)) break;
+        if (!svc[A.tripSvc[t]] || cancel.has(A.tripId[t])) continue;
+        const dep = tTime(t, k);
+        if (dep < x) continue;
+        if (!best || dep + shift < best.dep) best = { t, shift, dep: dep + shift };
+      }
+    }
+    return best;
+  }
+  // metro: expected boarding time = arrival + half the gap between trains (only while trains run)
+  function metroBoard(p, k, tau, svcs, cancel) {
+    const a = earliestTrip(p, k, tau, svcs, cancel);
+    if (!a || a.dep - tau > 1800) return null;
+    const b = earliestTrip(p, k, a.dep + 1, svcs, cancel);
+    const gap = Math.min(1200, Math.max(120, b ? b.dep - a.dep : 600));
+    return { ...a, board: tau + Math.round(gap / 2), gap };
+  }
+
+  function raptor(access, egress, tau0, svcs, cancel) {
+    const n = stops.length, best = new Float64Array(n).fill(Infinity);
+    const arr = [new Float64Array(n).fill(Infinity)], par = [new Map()];
+    let marked = new Set();
+    for (const [i, w] of access) if (tau0 + w < arr[0][i]) { arr[0][i] = best[i] = tau0 + w; par[0].set(i, { kind: "access", w }); marked.add(i); }
+    let target = Infinity;
+    const results = [];
+    for (let r = 1; r <= ROUNDS && marked.size; r++) {
+      const prev = arr[r - 1], cur = new Float64Array(prev), P = new Map();
+      arr.push(cur); par.push(P);
+      // patterns through the stops improved last round, from their earliest such position
+      const Q = new Map();
+      for (const i of marked) for (const [p, pos] of stopPats[i]) { const q = Q.get(p); if (q === undefined || pos < q) Q.set(p, pos); }
+      const newly = new Set();
+      for (const [p, pos0] of Q) {
+        const o = A.patOff[p], len = A.patOff[p + 1] - o, metro = isMetroPat(p);
+        let trip = null, bPos = -1, base = 0;   // base: virtual departure offset for the metro
+        for (let k = pos0; k < len; k++) {
+          const i = A.patStops[o + k];
+          if (trip) {
+            const at = metro ? base + tTime(trip.t, k) : tTime(trip.t, k) + trip.shift;
+            if (at < Math.min(best[i], target)) {
+              cur[i] = best[i] = at;
+              P.set(i, { kind: "ride", p, t: trip.t, shift: trip.shift, from: A.patStops[o + bPos], bPos, aPos: k,
+                metro, gap: trip.gap, board: trip.board });
+              newly.add(i);
+            }
+          }
+          if (k === len - 1 || prev[i] === Infinity) continue;
+          const pp = par[r - 1].get(i);
+          const ready = prev[i] + (pp && pp.kind === "ride" ? SAME_STOP_XFER : 0);
+          if (metro) {
+            const m = metroBoard(p, k, ready, svcs, cancel);
+            if (m && (!trip || m.board - tTime(m.t, k) < base)) { trip = m; bPos = k; base = m.board - tTime(m.t, k); }
+          } else if (!trip || ready < tTime(trip.t, k) + trip.shift) {
+            const e = earliestTrip(p, k, ready, svcs, cancel);
+            if (e && (!trip || e.dep < tTime(trip.t, k) + trip.shift)) { trip = e; bPos = k; }
+          }
+        }
+      }
+      // walk to nearby stops to change vehicles
+      for (const i of [...newly]) for (const [j, w] of footpaths(i)) {
+        const at = cur[i] + w;
+        if (at < Math.min(best[j], target)) { cur[j] = best[j] = at; P.set(j, { kind: "walk", from: i, w: w - XFER_PAD }); newly.add(j); }
+      }
+      // best way to finish this round (walk from the last stop)
+      let bestEnd = null;
+      for (const [i, w] of egress) if (cur[i] + w < (bestEnd ? bestEnd.at : Infinity)) bestEnd = { at: cur[i] + w, i, w };
+      if (bestEnd && bestEnd.at < target) { target = bestEnd.at; results.push({ r, ...bestEnd }); }
+      marked = newly;
+    }
+    return { results, par, arr };
+  }
+
+  function legsOf(res, par, mid0) {
+    const legs = [];
+    let r = res.r, i = res.i;
+    legs.push({ mode: "walk", toDest: true, from: i, secs: res.w });
+    while (true) {
+      const pa = par[r].get(i);
+      if (!pa) break;
+      if (pa.kind === "access") { legs.push({ mode: "walk", fromOrigin: true, to: i, secs: pa.w }); break; }
+      if (pa.kind === "walk") { legs.push({ mode: "walk", from: pa.from, to: i, secs: pa.w }); i = pa.from; continue; }
+      legs.push({ mode: "ride", ...pa, to: i });
+      i = pa.from; r--;
+    }
+    legs.reverse();
+    return legs;
+  }
+
+  function plan(fromLat, fromLon, toLat, toLon, at) {
+    if (!GRID) buildGrid();
+    const t0 = at || now(), p = parts(t0), mid0 = midnight(p.y, p.m, p.d), tau0 = t0 - mid0;
+    const svcs = [[0, services(p.y, p.m, p.d)], [-86400, services(...addDays(p.y, p.m, p.d, -1))], [86400, services(...addDays(p.y, p.m, p.d, 1))]];
+    const cancel = new Set([...DIS.canceled].map(Number));
+    const direct = haversine(fromLat, fromLon, toLat, toLon);
+    const access = stopsNear(fromLat, fromLon, MAX_ACCESS).map(([i, d]) => [i, walkSecs(d)]);
+    const egress = stopsNear(toLat, toLon, MAX_ACCESS).map(([i, d]) => [i, walkSecs(d)]);
+    const opts = [];
+    const seen = new Set();
+    const add = (res, par) => {
+      const legs = legsOf(res, par, mid0), sig = legs.filter((l) => l.mode === "ride").map((l) => l.p + ":" + l.bPos + ":" + l.aPos + ":" + (l.metro ? "" : l.t)).join("|");
+      if (seen.has(sig)) return null;
+      seen.add(sig);
+      const o = journeyJson(legs, res.at, mid0, tau0, { fromLat, fromLon, toLat, toLon, svcs, cancel });
+      opts.push(o);
+      return o;
+    };
+    if (access.length && egress.length) {
+      const { results, par } = raptor(access, egress, tau0, svcs, cancel);
+      // keep the fastest route, plus ones with fewer changes that are not much slower
+      let firstFast = null;
+      for (const res of results.slice().reverse()) {
+        const o = add(res, par);
+        if (o && !firstFast) firstFast = o;
+      }
+      // a couple of later departures of the fastest kind of route, for choice
+      let next = firstFast;
+      for (let n = 0; n < 2 && next && next.legs.some((l) => l.mode !== "walk"); n++) {
+        const lv = next.leave - mid0 + 60;
+        const again = raptor(access, egress, lv, svcs, cancel);
+        const last = again.results[again.results.length - 1];
+        next = last ? add(last, again.par) : null;
+      }
+    }
+    // walking the whole way is always on the table
+    if (direct < 8000) {
+      const w = walkSecs(direct);
+      opts.push({ walkOnly: true, leave: Math.round(t0), arrive: Math.round(t0 + w), duration: w, transfers: 0, walk_m: Math.round(direct * DETOUR),
+        legs: [{ mode: "walk", from: { lat: fromLat, lon: fromLon }, to: { lat: toLat, lon: toLon }, meters: Math.round(direct * DETOUR), secs: w,
+          start: Math.round(t0), end: Math.round(t0 + w), toDest: true, fromOrigin: true }] });
+    }
+    // drop routes that are slower AND have at least as many changes as another one
+    opts.sort((a, b) => a.arrive - b.arrive || b.leave - a.leave || a.transfers - b.transfers || a.walk_m - b.walk_m);
+    const keep = opts.filter((o, i) => (o.walkOnly && o.duration <= 45 * 60) || !opts.some((k, j) => j !== i &&
+      k.arrive <= o.arrive && k.leave >= o.leave && k.transfers <= o.transfers && k.walk_m <= o.walk_m + 300 &&
+      (j < i || k.arrive < o.arrive || k.leave > o.leave)));
+    return { options: keep.slice(0, 5), at: Math.round(t0), direct_m: Math.round(direct) };
+  }
+
+  function journeyJson(legs, arriveTau, mid0, tau0, ends) {
+    // walk legs: fill in coordinates and times; ride legs: stops, line, times
+    const out = [];
+    let clock = tau0;
+    const pt = (i) => ({ name: stops[i].name, lat: stops[i].lat, lon: stops[i].lon, stop_id: stops[i].id, code: stops[i].code });
+    // time the first vehicle leaves, so the first walk starts just in time
+    const firstRide = legs.find((l) => l.mode === "ride");
+    for (let n = 0; n < legs.length; n++) {
+      const l = legs[n];
+      if (l.mode === "walk") {
+        const a = l.fromOrigin ? { lat: ends.fromLat, lon: ends.fromLon } : pt(l.from), b = l.toDest ? { lat: ends.toLat, lon: ends.toLon } : pt(l.to);
+        const meters = Math.round(haversine(a.lat, a.lon, b.lat, b.lon) * DETOUR);
+        let start = clock;
+        if (l.fromOrigin && firstRide) {
+          const nx = legs[n + 1];
+          start = Math.max(tau0, (nx.metro ? nx.board - nx.gap / 2 : tTime(nx.t, nx.bPos) + nx.shift) - l.secs);
+        }
+        out.push({ mode: "walk", from: a, to: b, meters, secs: l.secs, start: Math.round(mid0 + start), end: Math.round(mid0 + start + l.secs) });
+        clock = start + l.secs;
+        continue;
+      }
+      const r = routeIdx[A.tripRoute[l.t]], dir = A.tripDir[l.t], o = A.patOff[l.p];
+      const path = [];
+      for (let k = l.bPos; k <= l.aPos; k++) { const s = stops[A.patStops[o + k]]; path.push([s.lat, s.lon]); }
+      const ride = tTime(l.t, l.aPos) - tTime(l.t, l.bPos);
+      let dep, arrv, leg;
+      if (l.metro) {
+        dep = Math.max(clock, l.board - Math.round(l.gap / 2));
+        arrv = l.board + ride;
+        leg = { freq: [Math.round(l.gap / 60), Math.round(l.gap / 60)], wait: Math.round(l.gap / 2) };
+        const g = freqAt(l.p, l.bPos, l.board, ends.svcs, ends.cancel);
+        if (g) leg.freq = g;
+      } else {
+        dep = tTime(l.t, l.bPos) + l.shift;
+        arrv = tTime(l.t, l.aPos) + l.shift;
+        // live prediction for the boarding stop, when the bus is on the road
+        const d = { t: l.t, si: A.patStops[o + l.bPos], pos: l.bPos, dep: tTime(l.t, l.bPos), mid: mid0 + l.shift, sched: mid0 + dep };
+        enrich([d], true);
+        leg = { trip_id: String(A.tripId[l.t]), live: d.source === "model" ? { eta: Math.round(d.eta), delay: d.delay_min } : null,
+          typical_delay: d.typical_delay };
+      }
+      out.push({ mode: kindOf(r), route: brief(r), headsign: dirLabel(r, dir, S.headsigns[A.tripHead[l.t]]), direction_id: dir,
+        from: pt(A.patStops[o + l.bPos]), to: pt(A.patStops[o + l.aPos]), stops: l.aPos - l.bPos, path,
+        dep: Math.round(mid0 + dep), arr: Math.round(mid0 + arrv), ride_secs: ride, ...leg });
+      clock = arrv;
+    }
+    const rides = out.filter((x) => x.mode !== "walk");
+    const leave = out[0].start ?? out[0].dep, arrive = Math.round(mid0 + arriveTau);
+    return { leave, arrive, duration: arrive - leave, transfers: Math.max(0, rides.length - 1),
+      walk_m: out.filter((x) => x.mode === "walk").reduce((s, x) => s + x.meters, 0), legs: out };
+  }
+  // metro: gap between trains around a time, as a [min, max] range in minutes
+  function freqAt(p, k, tau, svcs, cancel) {
+    const gaps = [];
+    let e = earliestTrip(p, k, tau - 900, svcs, cancel);
+    for (let n = 0; e && n < 6; n++) {
+      const nx = earliestTrip(p, k, e.dep + 1, svcs, cancel);
+      if (nx) gaps.push((nx.dep - e.dep) / 60);
+      e = nx;
+    }
+    if (!gaps.length) return null;
+    const lo = Math.max(1, Math.round(Math.min(...gaps))), hi = Math.max(lo, Math.round(Math.max(...gaps)));
+    return [lo, hi];
+  }
+
+  /* address search: goes through the Prochain Arrêt relay (which asks the Photon geocoder, built on
+   * OpenStreetMap), so the geocoder never sees your internet address. Nothing is stored. */
+  async function geocode(q, lang) {
+    const base = relayURL();
+    if (!base) throw new Error("no relay");
+    const r = await fetch(`${base}/geocode?q=${encodeURIComponent(q)}&lang=${lang === "fr" ? "fr" : "en"}`, { cache: "default" });
+    if (!r.ok) throw new Error("geocode " + r.status);
+    const j = await r.json();
+    return (j.features || []).map((f) => {
+      const p = f.properties || {}, [lon, lat] = f.geometry.coordinates;
+      const street = [p.housenumber, p.street].filter(Boolean).join(" ");
+      const name = p.name || street || p.city || "";
+      const sub = [p.name && street ? street : null, p.district || p.locality, p.city].filter((x) => x && x !== name).join(", ");
+      return { name, sub, lat, lon, addr: !p.name };
+    }).sort((a, b) => (/^\d/.test(q) ? b.addr - a.addr : 0))   // typed a street number: the plain address first
+      .filter((x, i, all) => x.name && x.lat > 45.0 && x.lat < 46.2 && x.lon > -74.6 && x.lon < -72.9 &&
+      // the same place listed twice (or several shops at one address): keep the first
+      !all.slice(0, i).some((y) => y.name === x.name || haversine(x.lat, x.lon, y.lat, y.lon) < 25));
+  }
+
   /* drop-in replacement for the old fetch("/api/...") */
   async function api(path) {
     const u = new URL(path, location.href), q = u.searchParams, seg = u.pathname.split("/").filter(Boolean).slice(1)
@@ -833,9 +1103,10 @@ const Engine = (() => {
         return route(seg[1]);
       case "trip": return trip(seg[1]);
       case "vehicles": return vehicles(q.get("route"));
+      case "plan": return plan(+q.get("flat"), +q.get("flon"), +q.get("tlat"), +q.get("tlon"), +(q.get("at") || 0) || null);
     }
     throw new Error("404 " + path);
   }
 
-  return { load, api, setKey, apiKey, liveSource, poll, pollDisruptions, _predict: predict, _features: features };
+  return { load, api, geocode, setKey, apiKey, liveSource, poll, pollDisruptions, _predict: predict, _features: features };
 })();

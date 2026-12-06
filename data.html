@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="fr" class="lang-fr" data-title-fr="Les données · Prochain Arrêt" data-title-en="The data · Prochain Arrêt">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Les données · Prochain Arrêt</title>
+  <meta name="description" content="D'où viennent les données de Prochain Arrêt : STM, exo, REM et OpenStreetMap.">
+  <!-- security: only these sources may run code or be contacted; no inline scripts, no trackers -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="theme-color" content="#050517">
+  <link rel="icon" href="assets/logo.svg" type="image/svg+xml"><link rel="alternate icon" href="assets/favicon-64.png">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="assets/lang.js"></script>
+  <script src="assets/site.js" defer></script>
+  
+</head>
+<body>
+<a class="skip" href="#main"><span class="fr">Aller au contenu</span><span class="en" lang="en">Skip to content</span></a>
+<header class="top">
+  <a class="brand" href="./"><img src="assets/logo.svg" alt="" width="32" height="32"><span>Prochain <b>Arrêt</b></span></a>
+  <nav aria-label="Menu">
+    <a href="why.html"><span class="fr">Pourquoi nous</span><span class="en" lang="en">Why us</span></a>
+    <a href="data.html" aria-current="page"><span class="fr">Données</span><span class="en" lang="en">Data</span></a>
+    <button class="lang-btn" type="button"><span class="fr" lang="en">English</span><span class="en" lang="fr">Français</span></button>
+  </nav>
+</header>
+
+<main id="main" class="page">
+  <span class="kicker"><span class="fr">Données</span><span class="en" lang="en">Data</span></span>
+  <h1><span class="fr">D'où viennent les données</span><span class="en" lang="en">Where the data comes from</span></h1>
+  <p class="lead"><span class="fr">Tout ce que montre Prochain Arrêt vient de données ouvertes publiées par les sociétés de transport et par OpenStreetMap.</span><span class="en" lang="en">Everything Prochain Arrêt shows comes from open data published by the transit agencies and by OpenStreetMap.</span></p>
+
+  <h2><span class="fr">Les sources</span><span class="en" lang="en">The sources</span></h2>
+  <div class="table-wrap"><table>
+    <tr><th><span class="fr">Source</span><span class="en" lang="en">Source</span></th><th><span class="fr">Ce qu'on en tire</span><span class="en" lang="en">What we use</span></th><th><span class="fr">Mise à jour</span><span class="en" lang="en">Updated</span></th></tr>
+    <tr><td><b>STM</b><br><span class="fr">Horaires GTFS</span><span class="en" lang="en">GTFS schedules</span></td><td><span class="fr">Lignes, arrêts, tracés et horaires des bus et du métro</span><span class="en" lang="en">Bus and metro lines, stops, routes and timetables</span></td><td><span class="fr">À chaque nouvelle publication</span><span class="en" lang="en">With each new release</span></td></tr>
+    <tr><td><b>STM</b><br>GTFS-realtime</td><td><span class="fr">Position GPS de chaque bus, trajets annulés, arrêts non desservis</span><span class="en" lang="en">Each bus's GPS position, cancelled trips, skipped stops</span></td><td><span class="fr">Positions : 20 s · perturbations : 4 min</span><span class="en" lang="en">Positions: 20 s · disruptions: 4 min</span></td></tr>
+    <tr><td><b>STM</b><br><span class="fr">État du service (i3)</span><span class="en" lang="en">Service status (i3)</span></td><td><span class="fr">Avis écrits sur les arrêts</span><span class="en" lang="en">Written stop notices</span></td><td><span class="fr">Toutes les 4 min</span><span class="en" lang="en">Every 4 min</span></td></tr>
+    <tr><td><b>exo</b><br><span class="fr">Horaires GTFS</span><span class="en" lang="en">GTFS schedules</span></td><td><span class="fr">Trains de banlieue</span><span class="en" lang="en">Commuter trains</span></td><td><span class="fr">À chaque nouvelle publication</span><span class="en" lang="en">With each new release</span></td></tr>
+    <tr><td><b>REM</b><br><span class="fr">Horaires GTFS</span><span class="en" lang="en">GTFS schedules</span></td><td><span class="fr">Réseau express métropolitain</span><span class="en" lang="en">Réseau express métropolitain</span></td><td><span class="fr">À chaque nouvelle publication</span><span class="en" lang="en">With each new release</span></td></tr>
+    <tr><td><b>OpenStreetMap</b><br><span class="fr">par OpenFreeMap</span><span class="en" lang="en">via OpenFreeMap</span></td><td><span class="fr">Le fond de carte</span><span class="en" lang="en">The base map</span></td><td><span class="fr">En continu</span><span class="en" lang="en">Continuously</span></td></tr>
+    <tr><td><b>Photon</b><br><span class="fr">par komoot</span><span class="en" lang="en">by komoot</span></td><td><span class="fr">La recherche d'adresses (données OpenStreetMap)</span><span class="en" lang="en">Address search (OpenStreetMap data)</span></td><td><span class="fr">En continu</span><span class="en" lang="en">Continuously</span></td></tr>
+  </table></div>
+
+  <h2><span class="fr">Comment les données en direct vous parviennent</span><span class="en" lang="en">How live data reaches you</span></h2>
+  <div class="flow" role="list">
+    <div role="listitem"><b>STM</b><span><span class="fr">publie les positions des bus</span><span class="en" lang="en">publishes bus positions</span></span></div>
+    <div class="arrow" aria-hidden="true">→</div>
+    <div role="listitem"><b><span class="fr">Relais Prochain Arrêt</span><span class="en" lang="en">Prochain Arrêt relay</span></b><span><span class="fr">une seule copie partagée par tous</span><span class="en" lang="en">one shared copy for everyone</span></span></div>
+    <div class="arrow" aria-hidden="true">→</div>
+    <div role="listitem"><b><span class="fr">Votre téléphone</span><span class="en" lang="en">Your phone</span></b><span><span class="fr">calcule les prédictions et les itinéraires</span><span class="en" lang="en">works out predictions and routes</span></span></div>
+  </div>
+  <p><span class="fr">Le relais (un « Worker » Cloudflare) va chercher les données de la STM avec une seule clé d'accès et remet la même copie à tous. Il ne reçoit aucun renseignement sur vous et ne tient aucun journal. Les prédictions, les itinéraires et votre position restent sur votre téléphone.</span><span class="en" lang="en">The relay (a Cloudflare Worker) fetches the STM's data with one access key and hands the same copy to everyone. It receives nothing about you and keeps no logs. Predictions, routes and your location stay on your phone.</span></p>
+
+  <h2><span class="fr">Les prédictions</span><span class="en" lang="en">The predictions</span></h2>
+  <p><span class="fr">Quand un bus est sur la route, l'appli compare sa position GPS à son horaire pour connaître son retard. Un petit réseau de neurones, entraîné sur 30 jours de positions de bus enregistrées (du 12 octobre au 1<sup>er</sup> décembre 2026), estime ensuite son heure d'arrivée à votre arrêt, avec une marge. Il tourne entièrement sur votre téléphone.</span><span class="en" lang="en">When a bus is on the road, the app compares its GPS position with its timetable to see how late it is. A small neural network, trained on 30 days of recorded bus positions (October 12 to December 1, 2026), then estimates when it will reach your stop, with a range. It runs entirely on your phone.</span></p>
+
+  <h2><span class="fr">Les limites</span><span class="en" lang="en">The limits</span></h2>
+  <ul class="checks">
+    <li><span class="fr"><strong>Le métro n'a pas de données en direct.</strong> Les conditions de la STM ne permettent pas d'afficher ses horaires : l'appli indique donc la fréquence des trains.</span><span class="en" lang="en"><strong>The metro has no live data.</strong> The STM's terms don't allow showing its timetable, so the app shows how often trains run.</span></li>
+    <li><span class="fr"><strong>Le REM et exo</strong> sont affichés selon leurs horaires, sans position en direct.</span><span class="en" lang="en"><strong>REM and exo</strong> are shown from their timetables, without live positions.</span></li>
+    <li><span class="fr"><strong>Les temps de marche</strong> sont estimés à vol d'oiseau; prévoyez un peu de marge.</span><span class="en" lang="en"><strong>Walking times</strong> are estimated in a straight line; allow a little extra.</span></li>
+    <li><span class="fr"><strong>Toutes les heures sont des estimations.</strong> Pour un trajet important, vérifiez auprès de la société de transport.</span><span class="en" lang="en"><strong>All times are estimates.</strong> For an important trip, check with the transit agency.</span></li>
+  </ul>
+
+  <h2><span class="fr">Licences</span><span class="en" lang="en">Licences</span></h2>
+  <p><span class="fr">Données de la <a href="https://www.stm.info/fr/a-propos/developpeurs" rel="noopener">Société de transport de Montréal</a>, d'<a href="https://exo.quebec/fr/a-propos/donnees-ouvertes" rel="noopener">exo</a> et du <a href="https://rem.info" rel="noopener">REM</a>, utilisées selon la licence <a href="https://creativecommons.org/licenses/by/4.0/deed.fr" rel="noopener">CC BY 4.0</a>. Carte © <a href="https://www.openstreetmap.org/copyright" rel="noopener">les contributeurs d'OpenStreetMap</a> (ODbL), tuiles <a href="https://openmaptiles.org" rel="noopener">OpenMapTiles</a> servies par <a href="https://openfreemap.org" rel="noopener">OpenFreeMap</a>. Ces organismes n'approuvent pas Prochain Arrêt et ne sont pas responsables de son contenu.</span><span class="en" lang="en">Data from the <a href="https://www.stm.info/fr/a-propos/developpeurs" rel="noopener">Société de transport de Montréal</a>, <a href="https://exo.quebec/fr/a-propos/donnees-ouvertes" rel="noopener">exo</a> and the <a href="https://rem.info" rel="noopener">REM</a>, used under the <a href="https://creativecommons.org/licenses/by/4.0/" rel="noopener">CC BY 4.0</a> licence. Map © <a href="https://www.openstreetmap.org/copyright" rel="noopener">OpenStreetMap contributors</a> (ODbL), <a href="https://openmaptiles.org" rel="noopener">OpenMapTiles</a> tiles served by <a href="https://openfreemap.org" rel="noopener">OpenFreeMap</a>. These organizations do not endorse Prochain Arrêt and are not responsible for its content.</span></p>
+  <p><span class="fr">Le détail complet, jeu de données par jeu de données, est dans les <a href="https://octopus124567-lab.github.io/DawSTM/DawSTM-site/legal.html#donnees-stm">conditions de l'appli</a>.</span><span class="en" lang="en">The full detail, dataset by dataset, is in the <a href="https://octopus124567-lab.github.io/DawSTM/DawSTM-site/legal.html#donnees-stm">app's terms</a>.</span></p>
+</main>
+<footer class="foot"><div class="foot-in">
+  <nav aria-label="Liens">
+    <a href="why.html"><span class="fr">Pourquoi nous</span><span class="en" lang="en">Why us</span></a>
+    <a href="data.html"><span class="fr">Données</span><span class="en" lang="en">Data</span></a>
+    <a href="legal.html"><span class="fr">Mentions légales et confidentialité</span><span class="en" lang="en">Legal &amp; privacy</span></a>
+    <a href="https://github.com/octopus124567-lab/DawSTM" rel="noopener"><span class="fr">Code source</span><span class="en" lang="en">Source code</span></a>
+  </nav>
+  <p>© 2026 Prochain Arrêt · <span class="fr">Appli indépendante, non affiliée à la STM, à exo ni au REM.</span><span class="en" lang="en">Independent app, not affiliated with the STM, exo or the REM.</span></p>
+</div></footer>
+</body>
+</html>

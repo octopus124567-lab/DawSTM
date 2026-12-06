@@ -37,7 +37,7 @@
     <img src="icons/pa-icon-192.png" alt="">
     <div><h1>Prochain Arrêt</h1><div class="lang">Avis, conditions, données et confidentialité · Notice, terms, data and privacy</div></div>
   </header>
-  <p><small>Dernière mise à jour : 6 décembre 2026 · Last updated: December 6, 2026</small></p>
+  <p><small>Dernière mise à jour : 6 décembre 2026 (itinéraires) · Last updated: December 6, 2026 (directions)</small></p>
 
   <div class="note">
     <strong>Application non officielle.</strong> Prochain Arrêt est un projet indépendant. Elle n'est ni produite, ni cautionnée,
@@ -131,6 +131,8 @@
     <li><strong>Carte · Map</strong> : données © <a href="https://www.openstreetmap.org/copyright" rel="noopener">les contributeurs d'OpenStreetMap</a>,
       disponibles sous licence ODbL; tuiles <a href="https://openmaptiles.org" rel="noopener">OpenMapTiles</a> servies par
       <a href="https://openfreemap.org" rel="noopener">OpenFreeMap</a>; police Noto Sans (SIL OFL).</li>
+    <li><strong>Recherche d'adresses · Address search</strong> : <a href="https://photon.komoot.io" rel="noopener">Photon</a> (komoot),
+      à partir des données d'OpenStreetMap (ODbL). <small>Photon by komoot, built on OpenStreetMap data.</small></li>
     <li><strong>Logiciels · Software</strong> : <a href="https://leafletjs.com" rel="noopener">Leaflet</a> (BSD-2-Clause),
       <a href="https://maplibre.org" rel="noopener">MapLibre GL JS</a> (BSD-3-Clause),
       maplibre-gl-leaflet (ISC).</li>
@@ -153,6 +155,17 @@
     It is used only <strong>on your device</strong> to find nearby stops and pick day or night mode; it is never sent to the developer or stored.
     You can withdraw it at any time in your phone's settings.</p>
 
+  <h3>Itinéraires et adresses · Directions and addresses</h3>
+  <p>Les itinéraires sont calculés <strong>sur votre appareil</strong>. Quand vous tapez une adresse ou un lieu, le texte tapé est envoyé
+    au relais Prochain Arrêt, qui le transmet au service de recherche Photon (komoot, Allemagne) <strong>sans votre adresse IP</strong>.
+    Les noms d'arrêts et de stations sont trouvés sur votre appareil, sans envoi. Le relais garde les réponses en mémoire au plus 24 heures
+    pour répondre plus vite à la même recherche; il ne les associe à personne et ne tient aucun journal. Votre point de départ et votre
+    destination ne sont jamais envoyés : seule la recherche d'adresse l'est. Évitez de taper des renseignements personnels autres qu'une adresse.</p>
+  <p class="en">Routes are worked out <strong>on your device</strong>. When you type an address or place, the text you type goes to the
+    Prochain Arrêt relay, which passes it to the Photon search service (komoot, Germany) <strong>without your internet address</strong>.
+    Stop and station names are found on your device, with nothing sent. The relay keeps answers in memory for up to 24 hours to answer the same
+    search faster; it does not link them to anyone and keeps no logs. Your start point and destination are never sent: only the address search is.</p>
+
   <h3>Ce qui reste sur votre appareil · What stays on your device</h3>
   <p>Vos lignes et arrêts épinglés, votre choix de localisation, votre clé STM facultative et une copie hors ligne de l'application sont
     gardés uniquement dans le stockage de votre navigateur. Pour tout effacer, supprimez l'application de l'écran d'accueil ou effacez
@@ -166,7 +179,8 @@
   <table>
     <tr><th>Service</th><th>Rôle · Role</th></tr>
     <tr><td>GitHub Pages (GitHub, États-Unis)</td><td>Héberge l'application · Hosts the app</td></tr>
-    <tr><td>Cloudflare (relais · relay)</td><td>Transmet les données en temps réel de la STM; aucun journal n'est conservé par le relais · Relays STM live data; the relay keeps no logs</td></tr>
+    <tr><td>Cloudflare (relais · relay)</td><td>Transmet les données en temps réel de la STM et les recherches d'adresses; aucun journal n'est conservé par le relais · Relays STM live data and address searches; the relay keeps no logs</td></tr>
+    <tr><td>Photon (komoot, Allemagne · Germany)</td><td>Reçoit seulement le texte d'une recherche d'adresse, par le relais, sans votre adresse IP · Receives only the text of an address search, through the relay, without your IP address</td></tr>
     <tr><td>OpenFreeMap</td><td>Fournit les tuiles de la carte pour la zone affichée · Serves map tiles for the area shown</td></tr>
     <tr><td>unpkg</td><td>Fournit les bibliothèques Leaflet et MapLibre · Serves the map libraries</td></tr>
     <tr><td>STM</td><td>Seulement si vous utilisez votre propre clé · Only if you use your own key</td></tr>

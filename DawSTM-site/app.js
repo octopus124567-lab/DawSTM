@@ -536,6 +536,7 @@ async function render({ first = false, dir = null } = {}) {
     else if (v.type === "stop") await viewStop(v.id, first);
     else if (v.type === "route") await viewRoute(v, first);
     else if (v.type === "trip") await viewTrip(v.id, first);
+    else if (v.type === "plan") await viewPlan(v, first);
     if (first) { if (dir) panel.scrollTop = 0; animateIn(dir); }
   } catch (e) {
     console.error(e);
@@ -644,12 +645,13 @@ async function viewHome(first) {
     : state.gpsState === "outside" ? `<div class="banner">${tr("You're outside Montréal, so this shows downtown.", "Vous êtes hors de Montréal : centre-ville affiché.")}</div>`
     : !state.gps ? `<div class="banner">${tr("Still looking for GPS… showing downtown for now.", "Recherche du GPS… centre-ville affiché pour l'instant.")}</div>` : "";
 
+  const cta = `<button id="plan-cta" class="plan-cta press">${ROUTE_ICON}<span>${tr("Where to?", "Où allez-vous ?")}</span></button>`;
   if (!lines.size) {
-    panel.innerHTML = banner + `<div class="empty">${tr("Nothing leaving nearby in the next 90 minutes.<br><br>Search any line, stop or station above.",
+    panel.innerHTML = banner + cta + `<div class="empty">${tr("Nothing leaving nearby in the next 90 minutes.<br><br>Search any line, stop or station above.",
       "Aucun départ à proximité dans les 90 prochaines minutes.<br><br>Cherchez une ligne, un arrêt ou une station ci-dessus.")}</div>`;
   } else {
     // plain list: one row per line, a sub-row per direction, hairlines between lines
-    panel.innerHTML = banner + `<div class="list-title">${tr("Nearby", "À proximité")}</div><div class="nl">` + [...lines.values()].map((l) => `
+    panel.innerHTML = banner + cta + `<div class="list-title">${tr("Nearby", "À proximité")}</div><div class="nl">` + [...lines.values()].map((l) => `
       <div class="nl-line" style="--c:#${l.route.color}">
         <div class="nl-id">${lineMark(l.route)}</div>
         <div class="nl-dirs">${l.dirs.map((g) => {
@@ -680,6 +682,7 @@ async function viewHome(first) {
     go({ type: "route", id: el.dataset.r, dir: +el.dataset.d, stop: el.dataset.s })));
   const lh = $("#loc-help"); if (lh) lh.onclick = locationHelp;
   const lo = $("#loc-on"); if (lo) lo.onclick = enableLocation;
+  $("#plan-cta").onclick = () => openPlanner();
 }
 
 /* ---------------------------------------------------------------- line page */
@@ -891,6 +894,259 @@ async function viewTrip(id, first) {
   if (first && upEl && firstUpcoming > 2) setTimeout(() => upEl.scrollIntoView({ block: "center", behavior: "smooth" }), 250);
 }
 
+/* ---------------------------------------------------------------- trip planner: address -> fastest route
+ * The route is worked out on the phone (Engine.plan). Addresses are looked up through the
+ * Prochain Arrêt relay; stops and stations are found locally without any network request. */
+const WALK_ICON = `<svg class="walk-ico" viewBox="0 0 24 24" width="15" height="15"><circle cx="13" cy="4" r="2" fill="currentColor"/><path d="M10.5 21l2-6.5 2.5 2.5V21M8 12.5l2.2-4.6 3.3.3 2 3.3 2.5 1M10.2 7.9L7 10.5l-.8 3.2M12.5 14.5l-1-3.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const ROUTE_ICON = `<svg viewBox="0 0 24 24" width="18" height="18"><circle cx="6" cy="18" r="2.4" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="18" cy="6" r="2.4" fill="currentColor"/><path d="M8.4 18H15a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h6.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
+const SWAP_ICON = `<svg viewBox="0 0 24 24" width="18" height="18"><path d="M8 4v15M8 4L4.5 7.5M8 4l3.5 3.5M16 20V5M16 20l-3.5-3.5M16 20l3.5-3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const ME = { me: true };
+const endLabel = (e) => (!e ? "" : e.me ? tr("My location", "Ma position") : e.name);
+const durText = (s) => { const m = Math.max(1, Math.round(s / 60)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")}`; };
+const distText = (m) => (m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1).replace(".", tr(".", ","))} km`);
+function leaveText(t) {
+  const m = minsTo(t);
+  return m <= 0 ? tr("Leave now", "Partez maintenant") : m < 60 ? tr(`Leave in ${m} min`, `Partez dans ${m} min`) : tr(`Leave at ${clock(t)}`, `Partez à ${clock(t)}`);
+}
+function openPlanner(toQuery = "") { go({ type: "plan", from: ME, to: null, toQuery, at: null }); }
+
+async function viewPlan(v, first) {
+  state.focusRoute = state.focusDir = state.focusTrip = null;
+  if (v.sel != null && v.res) return planDetail(v, first);
+  if (!first) {   // periodic refresh: new times once a minute, never while typing
+    if (document.activeElement && document.activeElement.closest && document.activeElement.closest(".plan-fields")) return;
+    if (v.res && !v.at && Date.now() - v.resAt > 60000) computePlan(v);
+    return;
+  }
+  selLayer.clearLayers(); stopLayer.clearLayers(); state.drawnKey = null; renderVehicles();
+  const atVal = v.at ? new Date(v.at * 1000).toLocaleTimeString("en-CA", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: TZ }) : "";
+  panel.innerHTML = `<div class="list-title">${tr("Directions", "Itinéraire")}</div>
+    <div class="plan-fields">
+      <div class="pf"><span class="pf-dot from"></span>
+        <input id="pf-from" data-end="from" autocomplete="off" spellcheck="false" enterkeyhint="search"
+          placeholder="${tr("Starting point", "Point de départ")}" aria-label="${tr("From", "Départ")}"></div>
+      <div class="pf"><span class="pf-dot to"></span>
+        <input id="pf-to" data-end="to" autocomplete="off" spellcheck="false" enterkeyhint="search"
+          placeholder="${tr("Where to? Address, place or stop", "Où allez-vous ? Adresse, lieu ou arrêt")}" aria-label="${tr("To", "Destination")}"></div>
+      <button id="pf-swap" class="pf-swap press" aria-label="${tr("Swap start and destination", "Inverser départ et destination")}">${SWAP_ICON}</button>
+    </div>
+    <div class="plan-when">
+      <button id="pw-now" class="press ${v.at ? "" : "on"}">${tr("Leave now", "Partir maintenant")}</button>
+      <label class="press ${v.at ? "on" : ""}">${tr("Leave at", "Partir à")} <input id="pw-time" type="time" value="${atVal}"></label>
+    </div>
+    <div id="plan-sugg" class="plan-sugg"></div>
+    <div id="plan-res"></div>`;
+  const fIn = $("#pf-from"), tIn = $("#pf-to");
+  fIn.value = endLabel(v.from); tIn.value = v.to ? endLabel(v.to) : v.toQuery || "";
+  for (const inp of [fIn, tIn]) wirePlanInput(v, inp);
+  $("#pf-swap").onclick = () => {
+    [v.from, v.to] = [v.to || null, v.from || null];
+    fIn.value = endLabel(v.from); tIn.value = endLabel(v.to);
+    computePlan(v);
+  };
+  $("#pw-now").onclick = () => { v.at = null; $("#pw-time").value = ""; markWhen(false); computePlan(v); };
+  $("#pw-time").onchange = (e) => {
+    const [h, mi] = e.target.value.split(":").map(Number);
+    if (isNaN(h)) return;
+    const d = new Date(), p = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(d);
+    const nowMin = +p.find((x) => x.type === "hour").value * 60 + +p.find((x) => x.type === "minute").value;
+    let diff = h * 60 + mi - nowMin;
+    if (diff < -5) diff += 1440;   // a time earlier today means tomorrow
+    v.at = Math.round(Date.now() / 1000 + diff * 60);
+    markWhen(true); computePlan(v);
+  };
+  if (v.res && Date.now() - v.resAt < 60000) { renderPlanResults(v); drawPlan(v.res.options[0], v); }
+  else if (v.to) computePlan(v);
+  else {
+    planMessage(tr("Type an address, a place or a stop. Routes include walking, buses, the metro, the REM and exo trains.",
+      "Entrez une adresse, un lieu ou un arrêt. Les trajets combinent la marche, le bus, le métro, le REM et les trains d'exo."));
+    if (v.toQuery) suggest(v, tIn, v.toQuery); else setTimeout(() => tIn.focus(), 350);
+  }
+}
+const markWhen = (at) => { $("#pw-now").classList.toggle("on", !at); $("#pw-time").parentElement.classList.toggle("on", at); };
+const planMessage = (html) => { const b = $("#plan-res"); if (b) b.innerHTML = `<p class="hint plan-msg">${html}</p>`; };
+
+let sugTimer = 0, sugSeq = 0;
+function wirePlanInput(v, inp) {
+  inp.addEventListener("focus", () => {
+    document.body.classList.add("plan-typing");
+    inp.select();
+    suggest(v, inp, inp.value === endLabel(v[inp.dataset.end]) ? "" : inp.value);
+  });
+  inp.addEventListener("blur", () => setTimeout(() => {
+    if (!document.activeElement || !document.activeElement.closest || !document.activeElement.closest(".plan-fields")) {
+      document.body.classList.remove("plan-typing");
+      const box = $("#plan-sugg"); if (box) box.innerHTML = "";
+      inp.value = endLabel(v[inp.dataset.end]) || (inp.dataset.end === "to" ? inp.value : "");
+    }
+  }, 180));
+  inp.addEventListener("input", () => {
+    clearTimeout(sugTimer);
+    sugTimer = setTimeout(() => suggest(v, inp, inp.value.trim()), 280);
+  });
+  inp.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { const first = $("#plan-sugg .sug"); if (first) first.click(); }
+    if (e.key === "Escape") inp.blur();
+  });
+}
+async function suggest(v, inp, text) {
+  const box = $("#plan-sugg"), end = inp.dataset.end, seq = ++sugSeq;
+  if (!box) return;
+  const items = [];
+  if (end === "from" || !text) items.push({ me: true, name: tr("My location", "Ma position"), sub: state.gps ? "" : tr("Turns on location", "Active la localisation") });
+  const draw = (geoNote = "") => {
+    if (seq !== sugSeq || !box.isConnected) return;
+    box.innerHTML = items.map((x, i) => `<button class="sug press" data-i="${i}">
+      <span class="sug-ico">${x.me ? `<svg viewBox="0 0 24 24" width="16" height="16"><path d="M20.5 3.5L3.8 10.4c-.8.3-.7 1.4.1 1.6l6.6 1.5 1.5 6.6c.2.8 1.3.9 1.6.1L20.5 3.5z" fill="currentColor"/></svg>` : x.stop ? STOP_ICON : `<svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 21s-6.5-5.7-6.5-11a6.5 6.5 0 0 1 13 0c0 5.3-6.5 11-6.5 11z" fill="none" stroke="currentColor" stroke-width="2"/></svg>`}</span>
+      <span class="sug-txt"><b>${esc(x.name)}</b>${x.sub ? `<small>${esc(x.sub)}</small>` : ""}</span></button>`).join("") + geoNote;
+    box.querySelectorAll(".sug").forEach((b) => {
+      b.addEventListener("pointerdown", (e) => e.preventDefault());   // keep the keyboard until the tap lands
+      b.onclick = () => pickEnd(v, inp, items[+b.dataset.i]);
+    });
+  };
+  if (text.length >= 2) {
+    try {
+      const loc = await api(`/api/search?q=${enc(text)}`);
+      for (const s of loc.stops.slice(0, 3)) items.push({ stop: true, name: s.name, sub: s.code ? `${tr("Stop", "Arrêt")} ${s.code} · ${s.routes.slice(0, 6).join(" · ")}` : s.routes.slice(0, 6).join(" · "), lat: s.lat, lon: s.lon });
+    } catch {}
+  }
+  draw(text.length >= 3 ? `<div class="sug-wait">${tr("Searching addresses…", "Recherche d'adresses…")}</div>` : "");
+  if (text.length < 3) return;
+  try {
+    const geo = await Engine.geocode(text, LANG);
+    if (seq !== sugSeq) return;
+    items.splice(items.length, 0, ...geo.slice(0, 6));
+    draw(geo.length || items.length ? "" : `<div class="sug-wait">${tr("No match in the Montréal area.", "Aucun résultat dans la région de Montréal.")}</div>`);
+  } catch {
+    draw(`<div class="sug-wait">${tr("Address search isn't available right now; stops and stations still work.", "La recherche d'adresses est indisponible pour l'instant; les arrêts et stations fonctionnent.")}</div>`);
+  }
+}
+function pickEnd(v, inp, item) {
+  const end = inp.dataset.end;
+  v[end] = item.me ? ME : { name: item.name, lat: item.lat, lon: item.lon };
+  inp.value = endLabel(v[end]);
+  if (item.me && !state.gps && state.gpsState === "off") enableLocation();
+  $("#plan-sugg").innerHTML = "";
+  if (end === "from" && !v.to) $("#pf-to").focus();
+  else { inp.blur(); computePlan(v); }
+}
+function resolveEnd(e) {
+  if (!e) return null;
+  if (!e.me) return e;
+  return state.gps ? { name: tr("My location", "Ma position"), lat: state.gps[0], lon: state.gps[1] } : null;
+}
+async function computePlan(v) {
+  const from = resolveEnd(v.from), to = resolveEnd(v.to);
+  if (!v.to || !v.from) return;
+  if (!from || !to) {
+    planMessage(state.gpsState === "pending" ? tr("Finding your location…", "Recherche de votre position…")
+      : tr("Your location is off. Choose a starting point, or turn on location.", "La localisation est désactivée. Choisissez un point de départ ou activez la localisation."));
+    if (state.gpsState === "pending") setTimeout(() => state.view === v && computePlan(v), 2500);
+    return;
+  }
+  const box = $("#plan-res");
+  if (box) box.innerHTML = `<div class="finding"><div class="radar"></div>${tr("Finding the fastest route…", "Recherche du trajet le plus rapide…")}</div>`;
+  await new Promise((r) => setTimeout(r, 40));   // let the spinner paint
+  try {
+    const res = await api(`/api/plan?flat=${from.lat}&flon=${from.lon}&tlat=${to.lat}&tlon=${to.lon}${v.at ? `&at=${v.at}` : ""}`);
+    if (state.view !== v) return;
+    v.res = res; v.resAt = Date.now(); v.ends = { from, to };
+    renderPlanResults(v);
+    drawPlan(res.options[0], v);
+  } catch (e) {
+    console.error(e);
+    planMessage(tr("Couldn't work out a route.", "Impossible de calculer un trajet."));
+  }
+}
+function legChips(o) {
+  return o.legs.map((l) => l.mode === "walk"
+    ? `<span class="lg walk">${WALK_ICON}<b>${Math.max(1, Math.round(l.secs / 60))}</b></span>`
+    : badge(l.route, true)).join(`<span class="lg-sep">›</span>`);
+}
+function renderPlanResults(v) {
+  const box = $("#plan-res");
+  if (!box) return;
+  const opts = v.res.options;
+  if (!opts.length) {
+    box.innerHTML = `<div class="empty small">${tr("No route found. Try another time or a nearby address.", "Aucun trajet trouvé. Essayez une autre heure ou une adresse voisine.")}</div>`;
+    return;
+  }
+  const fastest = Math.min(...opts.map((o) => o.arrive));
+  box.innerHTML = opts.map((o, i) => {
+    const r1 = o.legs.find((l) => l.mode !== "walk");
+    const tag = o.walkOnly ? `<span class="tag sched">${tr("Walk only", "À pied")}</span>` : o.arrive === fastest ? `<span class="tag ok">${tr("Fastest", "Le plus rapide")}</span>` : "";
+    const live = r1 && r1.live ? `<span class="src live">${RT_ICON}${tr("Live", "Direct")}</span>` : "";
+    return `<div class="opt press" data-o="${i}">
+      <div class="opt-top"><span class="opt-dur">${durText(o.duration)}</span><span class="opt-times">${clock(o.leave)} – ${clock(o.arrive)}</span>${tag}</div>
+      <div class="opt-legs">${legChips(o)}</div>
+      <div class="opt-sub">${leaveText(o.leave)}${r1 ? ` · <span class="opt-stop">${STOP_ICON.replace('width="18" height="18"', 'width="13" height="13"')}${esc(r1.from.name)}</span>` : ""} · ${distText(o.walk_m)} ${tr("walking", "à pied")}${
+        o.transfers ? ` · ${o.transfers} ${tr(o.transfers > 1 ? "changes" : "change", o.transfers > 1 ? "correspondances" : "correspondance")}` : ""} ${live}</div>
+    </div>`;
+  }).join("") + `<p class="hint">${tr("Walking is estimated from straight-line distance, so allow a little extra. Metro times are approximate: trains every few minutes.",
+    "La marche est estimée à vol d'oiseau : prévoyez un peu de marge. Les temps de métro sont approximatifs (un train aux quelques minutes).")}</p>`;
+  box.querySelectorAll(".opt").forEach((el) => {
+    el.onclick = () => go({ ...v, sel: +el.dataset.o });
+    el.onmouseenter = () => drawPlan(opts[+el.dataset.o], v, false);
+  });
+}
+function drawPlan(o, v, fly = true) {
+  selLayer.clearLayers();
+  if (!o || !v.ends) return;
+  const pts = [];
+  for (const l of o.legs) {
+    if (l.mode === "walk") {
+      const ll = [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]];
+      L.polyline(ll, { color: Theme.c.ink, weight: 4, opacity: 0.75, dashArray: "1 8", lineCap: "round", interactive: false }).addTo(selLayer);
+      pts.push(...ll);
+    } else {
+      const c = "#" + l.route.color;
+      L.polyline(l.path, { color: Theme.c.paper, weight: 10, opacity: 0.9, interactive: false }).addTo(selLayer);
+      L.polyline(l.path, { color: c, weight: 6, opacity: 1, interactive: false }).addTo(selLayer);
+      for (const s of [l.from, l.to]) L.circleMarker([s.lat, s.lon], { radius: 5, color: c, weight: 3, fillColor: Theme.c.paper, fillOpacity: 1 })
+        .bindTooltip(esc(s.name)).addTo(selLayer);
+      pts.push(...l.path);
+    }
+  }
+  const { from, to } = v.ends;
+  L.circleMarker([from.lat, from.lon], { radius: 7, color: Theme.c.paper, weight: 3, fillColor: Theme.c.ink, fillOpacity: 1, interactive: false }).addTo(selLayer);
+  L.circleMarker([to.lat, to.lon], { radius: 9, color: Theme.c.paper, weight: 3, fillColor: Theme.c.accent, fillOpacity: 1 })
+    .bindTooltip(esc(endLabel(v.to))).addTo(selLayer);
+  if (fly && pts.length) flyBoundsVis(L.latLngBounds(pts), { padding: [40, 40], duration: 0.8, maxZoom: 16 });
+}
+function planDetail(v, first) {
+  const o = v.res.options[v.sel];
+  if (first) drawPlan(o, v);
+  const step = (cls, body, time = "") => `<div class="st ${cls}"><div class="st-rail"></div><div class="st-body">${body}</div><div class="st-time">${time}</div></div>`;
+  let html = step("end start", `<b>${esc(endLabel(v.from))}</b>`, clock(o.leave));
+  o.legs.forEach((l, i) => {
+    if (l.mode === "walk") {
+      const toName = i === o.legs.length - 1 ? endLabel(v.to) : l.to.name;
+      html += step("walk", `${WALK_ICON} ${tr("Walk", "Marchez")} ${distText(l.meters)} · ${durText(l.secs)}<small>${tr("to", "jusqu'à")} ${esc(toName)}</small>`);
+      return;
+    }
+    const metro = l.mode === "metro";
+    const live = l.live ? (Math.abs(l.live.delay) < 1.5 ? tr("on time", "à l'heure") : l.live.delay > 0 ? tr(`${Math.round(l.live.delay)} min late`, `${Math.round(l.live.delay)} min de retard`)
+      : tr(`${Math.round(-l.live.delay)} min early`, `${Math.round(-l.live.delay)} min d'avance`)) : "";
+    const boardT = metro ? "" : clock(l.live ? l.live.eta : l.dep);
+    html += step(`ride${metro ? " metro" : ""}" style="--c:#${l.route.color}`, `<div class="st-line press" data-leg="${i}">${badge(l.route)}<span>→ ${esc(l.headsign)}</span></div>
+      <div class="st-sub">${tr("Board at", "Montez à")} <b>${esc(l.from.name)}</b></div>
+      <div class="st-sub">${metro ? `${tr("Trains", "Trains")} ${freqText(l)}` : l.live ? `<span class="src live">${RT_ICON}${tr("Live GPS", "GPS en direct")}</span> ${live}` :
+        `<span class="src sched">${tr("Schedule", "Horaire")}</span>${l.typical_delay >= 1 ? ` ${tr("usually", "souvent")} +${Math.round(l.typical_delay)} min` : ""}`}</div>
+      <div class="st-sub muted">${l.stops} ${tr(l.stops > 1 ? "stops" : "stop", l.stops > 1 ? "arrêts" : "arrêt")} · ${durText(l.ride_secs)}</div>`, boardT);
+    html += step(`ride off${metro ? " metro" : ""}" style="--c:#${l.route.color}`, `${tr("Get off at", "Descendez à")} <b>${esc(l.to.name)}</b>`, (metro ? "~" : "") + clock(l.arr));
+  });
+  html += step("end dest", `<b>${esc(endLabel(v.to))}</b><small>${tr("Arrive", "Arrivée")}</small>`, (o.legs.some((l) => l.mode === "metro") ? "~" : "") + clock(o.arrive));
+  panel.innerHTML = `<div class="hero"><div class="hero-text"><h2>${durText(o.duration)} <span class="muted plan-times">${clock(o.leave)} – ${clock(o.arrive)}</span></h2>
+      <div class="meta">${leaveText(o.leave)} · ${distText(o.walk_m)} ${tr("walking", "à pied")}</div>
+      <div class="opt-legs">${legChips(o)}</div></div></div>
+    <div class="steps">${html}</div>
+    <p class="hint">${tr("Tap a line to see its stops and live buses.", "Touchez une ligne pour voir ses arrêts et ses bus en direct.")}</p>`;
+  panel.querySelectorAll("[data-leg]").forEach((el) => (el.onclick = () => {
+    const l = o.legs[+el.dataset.leg];
+    go({ type: "route", id: l.route.route_id, dir: l.direction_id, stop: l.from.stop_id });
+  }));
+}
+
 /* ---------------------------------------------------------------- search any line or stop */
 let searchTimer, allRoutes = null;
 const q = $("#q");
@@ -923,7 +1179,7 @@ async function showSearch(text) {
   } else {
     const d = await api(`/api/search?q=${encodeURIComponent(text)}`);
     if (q.value.trim() !== text) return;
-    panel.innerHTML =
+    panel.innerHTML = (text.length >= 3 ? `<button class="route-row plan-row press" data-plan>${ROUTE_ICON}<div class="name">${tr("Directions to", "Itinéraire vers")} “${esc(text)}”</div></button>` : "") +
       (d.routes.length ? `<div class="section-title">${tr("Lines", "Lignes")}</div>` + d.routes.map((r) =>
         `<div class="route-row" data-r="${esc(r.route_id)}">${lineMark(r)}<div><div class="name">${esc(r.long_name)}</div>
           <div class="sub">${KIND_LABEL[r.type]}${r.network !== "STM" ? " · " + r.network : ""}</div></div></div>`).join("") : "") +
@@ -935,6 +1191,8 @@ async function showSearch(text) {
   animateIn(null);
   panel.querySelectorAll("[data-r]").forEach((el) => (el.onclick = () => go({ type: "route", id: el.dataset.r, dir: null, stop: null })));
   panel.querySelectorAll("[data-s]").forEach((el) => (el.onclick = () => go({ type: "stop", id: el.dataset.s })));
+  const pr = panel.querySelector("[data-plan]");
+  if (pr) pr.onclick = () => openPlanner(text);
 }
 q.addEventListener("focus", openSearch);
 q.addEventListener("input", () => {
