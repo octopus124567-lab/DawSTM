@@ -18,7 +18,7 @@ const tr = (en, fr) => (LANG === "fr" ? fr : en);
 function setLang(l) { localStorage.setItem("paLang", l); if (l !== LANG) location.reload(); }
 document.documentElement.lang = LANG;
 // the page's own fixed text
-$("#q").placeholder = tr("Search lines, stops, stations", "Lignes, arrêts, stations");
+$("#q").placeholder = tr("Where to? Address, line, stop", "Où allez-vous ? Adresse, ligne, arrêt");
 $("#cancel").textContent = tr("Cancel", "Annuler");
 for (const [sel, en, fr] of [["#back", "Back", "Retour"], ["#locate", "Use my location", "Utiliser ma position"]]) {
   $(sel).title = tr(en, fr); $(sel).setAttribute("aria-label", tr(en, fr));
@@ -531,6 +531,8 @@ async function render({ first = false, dir = null } = {}) {
   $("#back").hidden = state.stack.length === 0;
   $("#float").classList.toggle("has-back", state.stack.length > 0);
   setNetFade(v.type === "route" || v.type === "trip");
+  document.body.classList.toggle("view-home", v.type === "home");
+  if (v.type === "home" && first) renderPlaceChips();
   try {
     if (v.type === "home") await viewHome(first);
     else if (v.type === "stop") await viewStop(v.id, first);
@@ -645,7 +647,7 @@ async function viewHome(first) {
     : state.gpsState === "outside" ? `<div class="banner">${tr("You're outside Montréal, so this shows downtown.", "Vous êtes hors de Montréal : centre-ville affiché.")}</div>`
     : !state.gps ? `<div class="banner">${tr("Still looking for GPS… showing downtown for now.", "Recherche du GPS… centre-ville affiché pour l'instant.")}</div>` : "";
 
-  const cta = `<button id="plan-cta" class="plan-cta press">${ROUTE_ICON}<span>${tr("Where to?", "Où allez-vous ?")}</span></button>` + placeChips();
+  const cta = "";
   if (!lines.size) {
     panel.innerHTML = banner + cta + `<div class="empty">${tr("Nothing leaving nearby in the next 90 minutes.<br><br>Search any line, stop or station above.",
       "Aucun départ à proximité dans les 90 prochaines minutes.<br><br>Cherchez une ligne, un arrêt ou une station ci-dessus.")}</div>`;
@@ -682,8 +684,6 @@ async function viewHome(first) {
     go({ type: "route", id: el.dataset.r, dir: +el.dataset.d, stop: el.dataset.s })));
   const lh = $("#loc-help"); if (lh) lh.onclick = locationHelp;
   const lo = $("#loc-on"); if (lo) lo.onclick = enableLocation;
-  $("#plan-cta").onclick = () => openPlanner();
-  wirePlaceChips(panel);
 }
 
 /* ---------------------------------------------------------------- line page */
@@ -925,10 +925,11 @@ const Places = {
   get(k) { return this.all()[k] || null; },
   set(k, p) { const a = this.all(); if (p) a[k] = p; else delete a[k]; localStorage.setItem("paPlaces", JSON.stringify(a)); },
 };
-function placeChips() {
-  const a = Places.all();
-  return `<div class="places">${PLACE_KINDS.map((k) => `<button class="place press${a[k] ? "" : " unset"}" data-place="${k}"
-    title="${a[k] ? esc(a[k].name) + " · " + tr("hold to change", "maintenir pour modifier") : tr("Set address", "Choisir l'adresse")}">${PLACE_ICON[k]}<span>${placeName(k)}</span>${a[k] ? "" : "<i>+</i>"}</button>`).join("")}</div>`;
+function renderPlaceChips() {
+  const a = Places.all(), box = $("#places");
+  box.innerHTML = PLACE_KINDS.map((k) => `<button class="pl press${a[k] ? "" : " unset"}" data-place="${k}"
+    aria-label="${placeName(k)}" title="${placeName(k)}${a[k] ? " · " + esc(a[k].name) + " · " + tr("hold to change", "maintenir pour modifier") : " · " + tr("set the address", "choisir l'adresse")}">${PLACE_ICON[k]}${a[k] ? "" : "<i>+</i>"}</button>`).join("");
+  wirePlaceChips(box);
 }
 function wirePlaceChips(root) {
   root.querySelectorAll("[data-place]").forEach((b) => {
@@ -981,6 +982,7 @@ async function viewPlan(v, first) {
     return;
   }
   selLayer.clearLayers(); stopLayer.clearLayers(); state.drawnKey = null; renderVehicles();
+  Engine.prepareWalk();
   if (v.setPlace) return viewSetPlace(v);
   const atVal = v.at ? new Date(v.at * 1000).toLocaleTimeString("en-CA", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: TZ }) : "";
   panel.innerHTML = `<div class="list-title">${tr("Directions", "Itinéraire")}</div>
@@ -1209,8 +1211,8 @@ function renderPlanResults(v) {
       <div class="opt-sub">${leaveText(o.leave)}${r1 ? ` · <span class="opt-stop">${STOP_ICON.replace('width="18" height="18"', 'width="13" height="13"')}${esc(r1.from.name)}</span>` : ""} · ${distText(o.walk_m)} ${tr("walking", "à pied")}${
         o.transfers ? ` · ${o.transfers} ${tr(o.transfers > 1 ? "changes" : "change", o.transfers > 1 ? "correspondances" : "correspondance")}` : ""} ${live}</div>
     </div>`;
-  }).join("") + `<p class="hint">${tr("Walking is estimated from straight-line distance, so allow a little extra. Metro times are approximate: trains every few minutes.",
-    "La marche est estimée à vol d'oiseau : prévoyez un peu de marge. Les temps de métro sont approximatifs (un train aux quelques minutes).")}</p>`;
+  }).join("") + `<p class="hint">${tr("Walks follow streets and paths (OpenStreetMap) at 4.5 km/h. Metro times are approximate: trains every few minutes.",
+    "La marche suit les rues et sentiers (OpenStreetMap) à 4,5 km/h. Les temps de métro sont approximatifs (un train aux quelques minutes).")}</p>`;
   box.querySelectorAll(".opt").forEach((el) => {
     el.onclick = () => go({ ...v, sel: +el.dataset.o });
     el.onmouseenter = () => drawPlan(opts[+el.dataset.o], v, false);
@@ -1222,7 +1224,7 @@ function drawPlan(o, v, fly = true) {
   const pts = [];
   for (const l of o.legs) {
     if (l.mode === "walk") {
-      const ll = [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]];
+      const ll = l.path && l.path.length > 1 ? l.path : [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]];   // along streets when known
       L.polyline(ll, { color: Theme.c.ink, weight: 4, opacity: 0.75, dashArray: "1 8", lineCap: "round", interactive: false }).addTo(selLayer);
       pts.push(...ll);
     } else {
@@ -1278,6 +1280,7 @@ function planDetail(v, first) {
 let searchTimer, allRoutes = null;
 const q = $("#q");
 function openSearch() {
+  Engine.prepareWalk();   // start loading the walking network now, so directions are ready sooner
   if (state.searching) return;
   state.searching = true;
   document.body.classList.add("searching");
@@ -1306,14 +1309,19 @@ async function showSearch(text) {
   } else {
     const d = await api(`/api/search?q=${encodeURIComponent(text)}`);
     if (q.value.trim() !== text) return;
-    panel.innerHTML = (text.length >= 3 ? `<button class="route-row plan-row press" data-plan>${ROUTE_ICON}<div class="name">${tr("Directions to", "Itinéraire vers")} “${esc(text)}”</div></button>` : "") +
-      (d.routes.length ? `<div class="section-title">${tr("Lines", "Lignes")}</div>` + d.routes.map((r) =>
+    const lines = d.routes.length ? `<div class="section-title">${tr("Lines", "Lignes")}</div>` + d.routes.map((r) =>
         `<div class="route-row" data-r="${esc(r.route_id)}">${lineMark(r)}<div><div class="name">${esc(r.long_name)}</div>
-          <div class="sub">${KIND_LABEL[r.type]}${r.network !== "STM" ? " · " + r.network : ""}</div></div></div>`).join("") : "") +
-      (d.stops.length ? `<div class="section-title">${tr("Stops", "Arrêts")}</div>` + d.stops.map((s) =>
+          <div class="sub">${KIND_LABEL[r.type]}${r.network !== "STM" ? " · " + r.network : ""}</div></div></div>`).join("") : "";
+    const stopsH = d.stops.length ? `<div class="section-title">${tr("Stops", "Arrêts")}</div>` + d.stops.map((s) =>
         `<div class="route-row" data-s="${esc(s.stop_id)}"><span class="badge code">${esc(s.code || "•")}</span>
-         <div><div class="name">${esc(s.name)}</div><div class="sub">${s.routes.slice(0, 12).map(esc).join(" · ")}</div></div></div>`).join("") : "") ||
+         <div><div class="name">${esc(s.name)}</div><div class="sub">${s.routes.slice(0, 12).map(esc).join(" · ")}</div></div></div>`).join("") : "";
+    // places and addresses (looked up through the relay) come first, unless a line number was typed
+    const places = text.length >= 3 ? `<div id="sr-places"><div class="section-title">${tr("Places and addresses", "Lieux et adresses")}</div>
+      <div class="sug-wait">${tr("Searching addresses…", "Recherche d'adresses…")}</div></div>` : "";
+    const lineFirst = d.routes.some((r) => foldText(r.short_name) === foldText(text));
+    panel.innerHTML = (lineFirst ? lines + places : places + lines) + stopsH ||
       `<div class="empty">${tr(`Nothing matches “${esc(text)}”.`, `Aucun résultat pour « ${esc(text)} ».`)}</div>`;
+    if (places) searchPlaces(text);
   }
   animateIn(null);
   panel.querySelectorAll("[data-r]").forEach((el) => (el.onclick = () => go({ type: "route", id: el.dataset.r, dir: null, stop: null })));
@@ -1321,7 +1329,38 @@ async function showSearch(text) {
   const pr = panel.querySelector("[data-plan]");
   if (pr) pr.onclick = () => openPlanner(text);
 }
+// address / place results inside the main search; tapping one gives the route there from where you are
+async function searchPlaces(text) {
+  const box = () => (state.searching && q.value.trim() === text ? $("#sr-places") : null);
+  const pin = `<svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 21s-6.5-5.7-6.5-11a6.5 6.5 0 0 1 13 0c0 5.3-6.5 11-6.5 11z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="10" r="2.3" fill="currentColor"/></svg>`;
+  let res;
+  try { res = await findPlaces(text); } catch {
+    const b = box(); if (b) b.innerHTML = `<div class="section-title">${tr("Places and addresses", "Lieux et adresses")}</div>
+      <div class="sug-wait">${tr("Address search isn't available right now.", "La recherche d'adresses est indisponible pour l'instant.")}</div>`;
+    return;
+  }
+  const b = box();
+  if (!b) return;
+  const geo = res.geo.slice(0, 6);
+  b.innerHTML = `<div class="section-title">${tr("Places and addresses", "Lieux et adresses")}</div>` +
+    (res.loose && geo.length ? `<div class="sug-wait sug-note">${tr(`No exact match for “${esc(text)}”. Closest results:`, `Aucun résultat exact pour « ${esc(text)} ». Résultats proches :`)}</div>` : "") +
+    geo.map((g, i) => `<div class="route-row sr-place press" data-gi="${i}"><span class="sr-pin">${pin}</span>
+      <div><div class="name">${esc(g.name)}</div>${g.sub ? `<div class="sub">${esc(g.sub)}</div>` : ""}</div>
+      <span class="sr-go" aria-hidden="true">${ROUTE_ICON}</span></div>`).join("") +
+    (geo.length ? "" : `<div class="sug-wait">${tr("No address found in the Montréal area.", "Aucune adresse trouvée dans la région de Montréal.")}</div>`) +
+    (/\d/.test(text) ? "" : `<div class="sug-wait">${tr("Can't find it? Type the street address: not every business is on the map yet.",
+      "Introuvable? Entrez l'adresse : certains commerces ne sont pas encore sur la carte.")}</div>`);
+  b.querySelectorAll("[data-gi]").forEach((el) => (el.onclick = () => {
+    const g = geo[+el.dataset.gi];
+    go({ type: "plan", from: ME, to: { name: g.name, lat: g.lat, lon: g.lon }, at: null });
+  }));
+}
 q.addEventListener("focus", openSearch);
+q.addEventListener("keydown", (e) => {   // Enter: first place found, else the first line or stop
+  if (e.key !== "Enter") return;
+  const first = panel.querySelector("[data-gi], [data-r], [data-s]");
+  if (first) first.click();
+});
 q.addEventListener("input", () => {
   if (!state.searching) { state.searching = true; document.body.classList.add("searching"); }
   clearTimeout(searchTimer);

@@ -850,8 +850,226 @@ const Engine = (() => {
   }
   // stops you can walk to from stop i to change vehicles (computed when first needed)
   function footpaths(i) {
-    if (!FP[i]) FP[i] = stopsNear(stops[i].lat, stops[i].lon, MAX_XFER).filter(([j]) => j !== i).map(([j, d]) => [j, walkSecs(d) + XFER_PAD]);
+    if (!FP[i]) {
+      const T = WG && WG.st;
+      if (T && T.e[i] !== 0xFFFFFFFF) {   // precomputed street walks to the stops around
+        FP[i] = [];
+        for (let k = T.fpOff[i]; k < T.fpOff[i + 1]; k++) FP[i].push([T.fpTo[k], Math.round(T.fpM[k] / WALK_MS) + XFER_PAD]);
+        return FP[i];
+      }
+      const near = stopsNear(stops[i].lat, stops[i].lon, MAX_XFER).filter(([j]) => j !== i);
+      const sn = WG && stopSnap(i);
+      if (sn) {   // along streets (a stop across a highway or the tracks can be a long way round)
+        const tree = wdijkstra(sn, MAX_XFER * 1.4, 2);
+        FP[i] = near.map(([j, d]) => {
+          const m = stopSnap(j) ? wcost(tree, stopSnap(j)) : d * DETOUR;
+          return m <= MAX_XFER * 1.4 ? [j, Math.round(m / WALK_MS) + XFER_PAD] : null;
+        }).filter(Boolean);
+      } else FP[i] = near.map(([j, d]) => [j, walkSecs(d) + XFER_PAD]);
+    }
     return FP[i];
+  }
+  /* ------------------------------------------------------------ walking along streets
+   * data/walk.bin.gz: OpenStreetMap streets and paths near stops (tools/build_walk.py), downloaded once and
+   * kept on the phone. Walks to and from stops (and between them, for the drawn route) follow real streets,
+   * so a river or a highway is no longer crossed in a straight line. Without it, straight-line x 1.25. */
+  const WALK_FILE = "data/walk.bin.gz?v=1";   // bump v when the network is rebuilt
+  const KX = 111320 * Math.cos(45.5 * Math.PI / 180), KY = 111132;
+  const WCLAT = 0.0025, WCLON = 0.0035;
+  let WG = null, wgLoading = null;
+  function loadWalk() {
+    if (wgLoading) return wgLoading;
+    wgLoading = (async () => {
+      try {
+        const r = await fetch(WALK_FILE);
+        if (!r.ok) return null;
+        let buf = await r.arrayBuffer();
+        const b0 = new Uint8Array(buf, 0, 2);
+        if (b0[0] === 0x1f && b0[1] === 0x8b) {
+          if (typeof DecompressionStream === "undefined") return null;
+          buf = await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+        }
+        if (new TextDecoder().decode(new Uint8Array(buf, 0, 4)) !== "DWLK") return null;
+        const hl = new DataView(buf).getUint32(4, true);
+        const h = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8, hl)));
+        const g = {};
+        for (const k of ["vlat", "vlon", "eu", "ev", "elen", "goff", "glat", "glon", "ssE", "ssA", "ssO", "fpOff", "fpTo", "fpM"])
+          if (h[k]) { const [t, off, len] = h[k]; g[k] = new TYPES[t](buf, 8 + hl + off, len); }
+        // stop tables (where each stop meets the streets, walks between nearby stops) were built for one stop list
+        const stopsOk = g.ssE && h.nstops === stops.length && stops[0].id === h.stop0 && stops[stops.length - 1].id === h.stopN;
+        const [blat, blon] = h.base, sc = h.scale, V = g.vlat.length, E = g.eu.length;
+        const lat = new Float64Array(V), lon = new Float64Array(V);
+        for (let i = 0; i < V; i++) { lat[i] = blat + g.vlat[i] * sc; lon[i] = blon + g.vlon[i] * sc; }
+        const plat = new Float64Array(g.glat.length), plon = new Float64Array(g.glat.length);
+        for (let i = 0; i < plat.length; i++) { plat[i] = blat + g.glat[i] * sc; plon[i] = blon + g.glon[i] * sc; }
+        // adjacency (each edge listed at both ends)
+        const deg = new Uint32Array(V + 1);
+        for (let e = 0; e < E; e++) { deg[g.eu[e] + 1]++; deg[g.ev[e] + 1]++; }
+        for (let i = 0; i < V; i++) deg[i + 1] += deg[i];
+        const adj = new Uint32Array(2 * E), fill = deg.slice(0, V);
+        for (let e = 0; e < E; e++) { adj[fill[g.eu[e]]++] = e; adj[fill[g.ev[e]]++] = e; }
+        WG = { V, E, lat, lon, plat, plon, eu: g.eu, ev: g.ev, elen: g.elen, goff: g.goff, adjOff: deg, adj, grid: new Map(),
+          st: stopsOk ? { e: g.ssE, a: g.ssA, o: g.ssO, fpOff: g.fpOff, fpTo: g.fpTo, fpM: g.fpM } : null,
+          bufs: [0, 1, 2].map(() => ({ dist: new Float64Array(V).fill(Infinity), par: new Int32Array(V), touched: [] })) };
+        // segment grid for snapping a point to the nearest street
+        for (let e = 0; e < E; e++) {
+          const pts = edgePts(e);
+          for (let k = 0; k + 1 < pts.length; k++) {
+            const [a1, o1] = pts[k], [a2, o2] = pts[k + 1];
+            for (let a = Math.floor(Math.min(a1, a2) / WCLAT); a <= Math.floor(Math.max(a1, a2) / WCLAT); a++)
+              for (let b = Math.floor(Math.min(o1, o2) / WCLON); b <= Math.floor(Math.max(o1, o2) / WCLON); b++) {
+                const key = a * 100000 + b;
+                let c = WG.grid.get(key);
+                if (!c) WG.grid.set(key, (c = []));
+                if (c[c.length - 1] !== e) c.push(e);
+              }
+          }
+        }
+        return WG;
+      } catch (e) { console.warn("walk graph unavailable", e); WG = null; return null; }
+    })();
+    return wgLoading;
+  }
+  // an edge's points from its u end to its v end, as [lat, lon]
+  function edgePts(e) {
+    const W = WG, out = [[W.lat[W.eu[e]], W.lon[W.eu[e]]]];
+    for (let k = W.goff[e]; k < W.goff[e + 1]; k++) out.push([W.plat[k], W.plon[k]]);
+    out.push([W.lat[W.ev[e]], W.lon[W.ev[e]]]);
+    return out;
+  }
+  const segM = (p, q) => Math.hypot((q[1] - p[1]) * KX, (q[0] - p[0]) * KY);
+  // nearest point on a street: edge, distance along it from its u end (in edge-length metres), distance away
+  function wsnap(lat, lon, maxM = 250) {
+    if (!WG) return null;
+    const a0 = Math.floor(lat / WCLAT), b0 = Math.floor(lon / WCLON), seen = new Set();
+    let best = null;
+    for (let a = a0 - 1; a <= a0 + 1; a++) for (let b = b0 - 1; b <= b0 + 1; b++) {
+      for (const e of WG.grid.get(a * 100000 + b) || []) {
+        if (seen.has(e)) continue;
+        seen.add(e);
+        const pts = edgePts(e);
+        let acc = 0, geo = 0;
+        for (let k = 0; k + 1 < pts.length; k++) geo += segM(pts[k], pts[k + 1]);
+        const f = geo > 0 ? WG.elen[e] / geo : 1;
+        for (let k = 0; k + 1 < pts.length; k++) {
+          const x1 = (pts[k][1] - lon) * KX, y1 = (pts[k][0] - lat) * KY, x2 = (pts[k + 1][1] - lon) * KX, y2 = (pts[k + 1][0] - lat) * KY;
+          const dx = x2 - x1, dy = y2 - y1, L2 = dx * dx + dy * dy, sl = Math.sqrt(L2);
+          const t = L2 > 0 ? Math.max(0, Math.min(1, -(x1 * dx + y1 * dy) / L2)) : 0;
+          const d = Math.hypot(x1 + t * dx, y1 + t * dy);
+          if (d <= maxM && (!best || d < best.off)) best = { e, off: d, a: (acc + t * sl) * f, L: WG.elen[e], lat, lon };
+          acc += sl;
+        }
+      }
+    }
+    return best;
+  }
+  const stopSnaps = new Map();
+  function stopSnap(i) {
+    const T = WG && WG.st;
+    if (T) { const e = T.e[i]; return e === 0xFFFFFFFF ? null : { e, a: T.a[i], off: T.o[i], L: WG.elen[e], lat: stops[i].lat, lon: stops[i].lon }; }
+    if (!stopSnaps.has(i)) stopSnaps.set(i, wsnap(stops[i].lat, stops[i].lon, 300));
+    return stopSnaps.get(i);
+  }
+  // shortest street distances from a snapped point, up to maxM (stops early once target is settled)
+  function wdijkstra(src, maxM, slot, target = null) {
+    const W = WG, buf = W.bufs[slot], { dist, par } = buf;
+    for (const x of buf.touched) dist[x] = Infinity;   // reset only what the last search reached
+    const touched = (buf.touched = []);
+    const hc = [], hv = [];
+    const push = (c, v) => {
+      let i = hc.length; hc.push(c); hv.push(v);
+      while (i > 0) { const p = (i - 1) >> 1; if (hc[p] <= c) break; hc[i] = hc[p]; hv[i] = hv[p]; i = p; }
+      hc[i] = c; hv[i] = v;
+    };
+    const pop = () => {
+      const c = hc[0], v = hv[0], lc = hc.pop(), lv = hv.pop();
+      if (hc.length) {
+        let i = 0;
+        for (;;) {
+          let m = 2 * i + 1;
+          if (m >= hc.length) break;
+          if (m + 1 < hc.length && hc[m + 1] < hc[m]) m++;
+          if (hc[m] >= lc) break;
+          hc[i] = hc[m]; hv[i] = hv[m]; i = m;
+        }
+        hc[i] = lc; hv[i] = lv;
+      }
+      return [c, v];
+    };
+    const u0 = W.eu[src.e], v0 = W.ev[src.e];
+    dist[u0] = src.off + src.a; par[u0] = -1; push(dist[u0], u0); touched.push(u0);
+    const dv = src.off + src.L - src.a;
+    if (dv < dist[v0]) { dist[v0] = dv; par[v0] = -1; push(dv, v0); touched.push(v0); }
+    let tBest = target ? direct(src, target) : Infinity;
+    while (hc.length) {
+      const [c, x] = pop();
+      if (c > dist[x]) continue;
+      if (c > maxM || c > tBest) break;
+      if (target) {
+        if (x === W.eu[target.e]) tBest = Math.min(tBest, c + target.a + target.off);
+        if (x === W.ev[target.e]) tBest = Math.min(tBest, c + target.L - target.a + target.off);
+      }
+      for (let k = W.adjOff[x]; k < W.adjOff[x + 1]; k++) {
+        const e = W.adj[k], y = W.eu[e] === x ? W.ev[e] : W.eu[e], nc = c + W.elen[e];
+        if (nc < dist[y]) { if (dist[y] === Infinity) touched.push(y); dist[y] = nc; par[y] = e; push(nc, y); }
+      }
+    }
+    return { src, dist, par };
+  }
+  // both points on the same street piece: walk straight along it
+  const direct = (s, t) => (s.e === t.e ? Math.abs(s.a - t.a) + s.off + t.off : Infinity);
+  function wcost(tree, t) {
+    if (!t) return Infinity;
+    const W = WG;
+    return Math.min(direct(tree.src, t), tree.dist[W.eu[t.e]] + t.a + t.off, tree.dist[W.ev[t.e]] + t.L - t.a + t.off);
+  }
+  // part of an edge between two positions (edge-length metres from u), as points
+  function edgeSlice(e, a1, a2) {
+    const pts = edgePts(e);
+    let geo = 0;
+    const cum = [0];
+    for (let k = 0; k + 1 < pts.length; k++) { geo += segM(pts[k], pts[k + 1]); cum.push(geo); }
+    const f = WG.elen[e] > 0 ? geo / WG.elen[e] : 1, g1 = a1 * f, g2 = a2 * f;
+    const at = (g) => {
+      for (let k = 0; k + 1 < pts.length; k++) if (g <= cum[k + 1] || k === pts.length - 2) {
+        const t = cum[k + 1] > cum[k] ? Math.max(0, Math.min(1, (g - cum[k]) / (cum[k + 1] - cum[k]))) : 0;
+        return [pts[k][0] + t * (pts[k + 1][0] - pts[k][0]), pts[k][1] + t * (pts[k + 1][1] - pts[k][1])];
+      }
+      return pts[pts.length - 1];
+    };
+    const out = [at(g1)];
+    if (g1 < g2) { for (let k = 1; k < pts.length - 1; k++) if (cum[k] > g1 && cum[k] < g2) out.push(pts[k]); }
+    else { for (let k = pts.length - 2; k >= 1; k--) if (cum[k] < g1 && cum[k] > g2) out.push(pts[k]); }
+    out.push(at(g2));
+    return out;
+  }
+  // the street path from the tree's start to point t, as [lat, lon] points (start and end points included)
+  function wpath(tree, t) {
+    const W = WG, s = tree.src;
+    const start = [s.lat, s.lon], end = [t.lat, t.lon];
+    const viaU = tree.dist[W.eu[t.e]] + t.a, viaV = tree.dist[W.ev[t.e]] + t.L - t.a;
+    if (direct(s, t) <= Math.min(viaU, viaV)) return [start, ...edgeSlice(s.e, s.a, t.a), end];
+    let x = viaU <= viaV ? W.eu[t.e] : W.ev[t.e];
+    const tail = edgeSlice(t.e, x === W.eu[t.e] ? 0 : t.L, t.a);
+    const chain = [];   // vertices back to the start edge
+    let guard = 0;
+    while (tree.par[x] !== -1 && guard++ < 100000) {
+      const e = tree.par[x], y = W.eu[e] === x ? W.ev[e] : W.eu[e];
+      const pts = edgePts(e);
+      chain.push(W.eu[e] === y ? pts : pts.reverse());   // from y to x
+      x = y;
+    }
+    const head = edgeSlice(s.e, s.a, x === W.eu[s.e] ? 0 : s.L);
+    const out = [start, ...head];
+    for (let k = chain.length - 1; k >= 0; k--) out.push(...chain[k].slice(1));
+    out.push(...tail.slice(1), end);
+    return out;
+  }
+  // meters and path for a walk between two points not covered by a precomputed tree
+  function wroute(a, b, maxM) {
+    if (!a || !b) return null;
+    const tree = wdijkstra(a, maxM, 2, b), m = wcost(tree, b);
+    return m < Infinity ? { m, path: wpath(tree, b) } : null;
   }
   const isMetroPat = (p) => !METRO_TIMES && kindOf(routeIdx[A.tripRoute[A.patTripOff[p]]]) === "metro";
   const tTime = (t, k) => A.tripStart[t] + A.profTimes[A.profOff[A.tripProf[t]] + k];
@@ -1039,8 +1257,17 @@ const Engine = (() => {
     const svcs = [[0, services(p.y, p.m, p.d)], [-86400, services(...addDays(p.y, p.m, p.d, -1))], [86400, services(...addDays(p.y, p.m, p.d, 1))]];
     const cancel = new Set([...DIS.canceled].map(Number));
     const direct = haversine(fromLat, fromLon, toLat, toLon);
-    const access = stopsNear(fromLat, fromLon, MAX_ACCESS).map(([i, d]) => [i, walkSecs(d)]);
-    const egress = stopsNear(toLat, toLon, MAX_ACCESS).map(([i, d]) => [i, walkSecs(d)]);
+    // walking to the first stop and from the last one: along streets when the walking network covers both ends
+    const MAX_STREET = 2000;
+    const os = wsnap(fromLat, fromLon), ds = wsnap(toLat, toLon);
+    const treeO = os ? wdijkstra(os, MAX_STREET + 300, 0) : null, treeD = ds ? wdijkstra(ds, MAX_STREET + 300, 1) : null;
+    const ends = (lat, lon, tree) => stopsNear(lat, lon, MAX_ACCESS).map(([i, d]) => {
+      const sn = tree && stopSnap(i);
+      if (!sn) return [i, walkSecs(d)];
+      const m = wcost(tree, sn);
+      return m <= MAX_STREET ? [i, Math.round(m / WALK_MS)] : null;   // farther on foot than it looks (river, highway...)
+    }).filter(Boolean);
+    const access = ends(fromLat, fromLon, treeO), egress = ends(toLat, toLon, treeD);
     const opts = [];
     const seen = new Map();   // route signature -> option (the same trips found twice count once)
     const add = (res, par) => {
@@ -1050,7 +1277,7 @@ const Engine = (() => {
       tighten(legs, svcs, cancel);
       const sig = legs.filter((l) => l.mode === "ride").map((l) => l.p + ":" + l.bPos + ":" + l.aPos + ":" + (l.metro ? "" : l.t)).join("|");
       if (seen.has(sig)) return { o: seen.get(sig), dup: true };
-      const o = journeyJson(legs, res.at, mid0, tau0, { fromLat, fromLon, toLat, toLon, svcs, cancel });
+      const o = journeyJson(legs, res.at, mid0, tau0, { fromLat, fromLon, toLat, toLon, svcs, cancel, street: !!(treeO || treeD) });
       seen.set(sig, o); opts.push(o);
       return { o, dup: false };
     };
@@ -1074,10 +1301,11 @@ const Engine = (() => {
     }
     // walking the whole way is always on the table
     if (direct < 8000) {
-      const w = walkSecs(direct);
-      opts.push({ walkOnly: true, leave: Math.round(t0), arrive: Math.round(t0 + w), duration: w, transfers: 0, walk_m: Math.round(direct * DETOUR),
-        legs: [{ mode: "walk", from: { lat: fromLat, lon: fromLon }, to: { lat: toLat, lon: toLon }, meters: Math.round(direct * DETOUR), secs: w,
-          start: Math.round(t0), end: Math.round(t0 + w), toDest: true, fromOrigin: true }] });
+      const st = os && ds ? wroute(os, ds, Math.max(1500, direct * 2.5)) : null;
+      const meters = Math.round(st ? st.m : direct * DETOUR), w = st ? Math.round(st.m / WALK_MS) : walkSecs(direct);
+      opts.push({ walkOnly: true, leave: Math.round(t0), arrive: Math.round(t0 + w), duration: w, transfers: 0, walk_m: meters,
+        legs: [{ mode: "walk", from: { lat: fromLat, lon: fromLon }, to: { lat: toLat, lon: toLon }, meters, secs: w,
+          start: Math.round(t0), end: Math.round(t0 + w), toDest: true, fromOrigin: true, ...(st ? { path: st.path } : {}) }] });
     }
     // drop a route when another leaves no earlier, arrives no later, with no more changes and about as much walking
     opts.sort((a, b) => a.arrive - b.arrive || b.leave - a.leave || a.transfers - b.transfers || a.walk_m - b.walk_m);
@@ -1116,6 +1344,20 @@ const Engine = (() => {
         a.o.train = true; options.push(a.o);
       }
     }
+    // the walks of the routes shown: follow the streets on the map, with their real length
+    if (WG) for (const o of options) {
+      for (const l of o.legs) {
+        if (l.mode !== "walk" || l.path || !l.si) continue;
+        const [fi, ti] = l.si;
+        let r = null;
+        if (fi < 0 && treeO && stopSnap(ti)) r = { m: wcost(treeO, stopSnap(ti)), path: wpath(treeO, stopSnap(ti)) };
+        else if (ti < 0 && treeD && stopSnap(fi)) r = { m: wcost(treeD, stopSnap(fi)), path: wpath(treeD, stopSnap(fi)).reverse() };
+        else if (fi >= 0 && ti >= 0) r = wroute(stopSnap(fi), stopSnap(ti), 1500);
+        if (r && r.m < Infinity) { l.path = r.path.map(([a, b]) => [+a.toFixed(6), +b.toFixed(6)]); l.meters = Math.round(r.m); }
+      }
+      o.walk_m = o.legs.filter((x) => x.mode === "walk").reduce((t, x) => t + x.meters, 0);
+    }
+    for (const o of options) for (const l of o.legs) delete l.si;
     return { options, at: Math.round(t0), direct_m: Math.round(direct) };
   }
 
@@ -1130,13 +1372,14 @@ const Engine = (() => {
       const l = legs[n];
       if (l.mode === "walk") {
         const a = l.fromOrigin ? { lat: ends.fromLat, lon: ends.fromLon } : pt(l.from), b = l.toDest ? { lat: ends.toLat, lon: ends.toLon } : pt(l.to);
-        const meters = Math.round(haversine(a.lat, a.lon, b.lat, b.lon) * DETOUR);
+        const meters = Math.round(ends.street && (l.fromOrigin || l.toDest) ? l.secs * WALK_MS : haversine(a.lat, a.lon, b.lat, b.lon) * DETOUR);
         let start = clock;
         if (l.fromOrigin && firstRide) {
           const nx = legs[n + 1];
           start = Math.max(tau0, (nx.metro ? nx.board - nx.gap / 2 : tTime(nx.t, nx.bPos) + nx.shift) - l.secs);
         }
-        out.push({ mode: "walk", from: a, to: b, meters, secs: l.secs, start: Math.round(mid0 + start), end: Math.round(mid0 + start + l.secs) });
+        out.push({ mode: "walk", from: a, to: b, meters, secs: l.secs, start: Math.round(mid0 + start), end: Math.round(mid0 + start + l.secs),
+          si: [l.fromOrigin ? -1 : l.from, l.toDest ? -1 : l.to] });
         clock = start + l.secs;
         continue;
       }
@@ -1228,10 +1471,10 @@ const Engine = (() => {
         return route(seg[1]);
       case "trip": return trip(seg[1]);
       case "vehicles": return vehicles(q.get("route"));
-      case "plan": return plan(+q.get("flat"), +q.get("flon"), +q.get("tlat"), +q.get("tlon"), +(q.get("at") || 0) || null);
+      case "plan": await loadWalk(); return plan(+q.get("flat"), +q.get("flon"), +q.get("tlat"), +q.get("tlon"), +(q.get("at") || 0) || null);
     }
     throw new Error("404 " + path);
   }
 
-  return { load, api, geocode, setKey, apiKey, liveSource, poll, pollDisruptions, _predict: predict, _features: features };
+  return { load, api, geocode, prepareWalk: () => loadWalk(), setKey, apiKey, liveSource, poll, pollDisruptions, _predict: predict, _features: features };
 })();

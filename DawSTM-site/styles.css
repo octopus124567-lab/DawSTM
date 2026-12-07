@@ -820,3 +820,23 @@ html.dark .fab { background: var(--black); box-shadow: 0 0 0 1px var(--line), 0 
 .tag.train { background: var(--sky); color: var(--ink); }
 .opt-train-title { margin-top: 14px; }
 .sug-note { border-top: 0; border-bottom: 1px solid var(--hair); color: var(--ink-2); font-weight: 600; }
+
+/* ================================================================ v15: one search bar, round place buttons under it */
+#places { display: none; }
+body.view-home:not(.searching):not(.plan-typing) #places { display: flex; gap: 8px; position: fixed; z-index: 1150;
+  top: calc(env(safe-area-inset-top) + 10px + var(--float-h) + 8px); right: 12px; animation: fade .25s; }
+.pl { position: relative; width: 40px; height: 40px; border-radius: 50%; border: 0; padding: 0; display: grid; place-items: center;
+  background: var(--cream); color: var(--black); cursor: pointer; box-shadow: 0 2px 4px rgba(5,5,23,.18), 0 6px 16px rgba(5,5,23,.22);
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.pl svg { width: 19px; height: 19px; }
+.pl.unset { color: rgba(5,5,23,.55); }
+.pl i { position: absolute; right: -3px; bottom: -3px; width: 17px; height: 17px; border-radius: 50%; background: var(--orange); color: var(--cream);
+  font: 800 13px/17px system-ui, sans-serif; font-style: normal; text-align: center; box-shadow: 0 0 0 2px var(--cream); }
+html:not(.dark) .pl i { color: var(--black); }
+@media (min-width: 761px) {
+  body.view-home:not(.searching) #places { top: calc(14px + var(--float-h) + 8px); right: auto; left: 14px; width: 382px; justify-content: flex-end; }
+  body.view-home:not(.searching) #panel { padding-top: calc(var(--float-h) + 22px + 44px); }
+}
+.sr-place { cursor: pointer; }
+.sr-pin { width: 34px; display: grid; place-items: center; color: var(--orange); flex: none; }
+.sr-go { margin-left: auto; color: var(--orange); flex: none; display: grid; place-items: center; opacity: .85; }

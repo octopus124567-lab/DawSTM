@@ -37,7 +37,7 @@
     <img src="icons/pa-icon-192.png" alt="">
     <div><h1>Prochain Arrêt</h1><div class="lang">Avis, conditions, données et confidentialité · Notice, terms, data and privacy</div></div>
   </header>
-  <p><small>Dernière mise à jour : 6 décembre 2026 (itinéraires) · Last updated: December 6, 2026 (directions)</small></p>
+  <p><small>Dernière mise à jour : 7 décembre 2026 (réseau piéton, adresses enregistrées) · Last updated: December 7, 2026 (walking network, saved addresses)</small></p>
 
   <div class="note">
     <strong>Application non officielle.</strong> Prochain Arrêt est un projet indépendant. Elle n'est ni produite, ni cautionnée,
@@ -131,6 +131,10 @@
     <li><strong>Carte · Map</strong> : données © <a href="https://www.openstreetmap.org/copyright" rel="noopener">les contributeurs d'OpenStreetMap</a>,
       disponibles sous licence ODbL; tuiles <a href="https://openmaptiles.org" rel="noopener">OpenMapTiles</a> servies par
       <a href="https://openfreemap.org" rel="noopener">OpenFreeMap</a>; police Noto Sans (SIL OFL).</li>
+    <li><strong>Réseau piéton · Walking network</strong> : rues et sentiers © <a href="https://www.openstreetmap.org/copyright" rel="noopener">les contributeurs d'OpenStreetMap</a> (ODbL),
+      extraits de download.bbbike.org et de l'API Overpass, téléchargés une fois dans l'application. Le fichier dérivé
+      (<code>data/walk.bin.gz</code>) est une base de données dérivée d'OpenStreetMap, disponible sous la même licence ODbL.
+      <small>Streets and paths from OpenStreetMap, downloaded once into the app; the derived file data/walk.bin.gz is available under the ODbL.</small></li>
     <li><strong>Recherche d'adresses · Address search</strong> : <a href="https://photon.komoot.io" rel="noopener">Photon</a> (komoot),
       à partir des données d'OpenStreetMap (ODbL). <small>Photon by komoot, built on OpenStreetMap data.</small></li>
     <li><strong>Logiciels · Software</strong> : <a href="https://leafletjs.com" rel="noopener">Leaflet</a> (BSD-2-Clause),
@@ -159,18 +163,19 @@
   <p>Les itinéraires sont calculés <strong>sur votre appareil</strong>. Quand vous tapez une adresse ou un lieu, le texte tapé est envoyé
     au relais Prochain Arrêt, qui le transmet au service de recherche Photon (komoot, Allemagne) <strong>sans votre adresse IP</strong>.
     Les noms d'arrêts et de stations sont trouvés sur votre appareil, sans envoi. Le relais garde les réponses en mémoire au plus 24 heures
-    pour répondre plus vite à la même recherche; il ne les associe à personne et ne tient aucun journal. Votre point de départ et votre
+    pour répondre plus vite à la même recherche; il ne les associe à personne et ne tient aucun journal. Les trajets à pied suivent un réseau de rues
+    téléchargé dans l'application et sont calculés sur votre appareil. Votre point de départ et votre
     destination ne sont jamais envoyés : seule la recherche d'adresse l'est. Évitez de taper des renseignements personnels autres qu'une adresse.</p>
   <p class="en">Routes are worked out <strong>on your device</strong>. When you type an address or place, the text you type goes to the
     Prochain Arrêt relay, which passes it to the Photon search service (komoot, Germany) <strong>without your internet address</strong>.
     Stop and station names are found on your device, with nothing sent. The relay keeps answers in memory for up to 24 hours to answer the same
-    search faster; it does not link them to anyone and keeps no logs. Your start point and destination are never sent: only the address search is.</p>
+    search faster; it does not link them to anyone and keeps no logs. Walks follow a street network downloaded into the app and are worked out on your device. Your start point and destination are never sent: only the address search is.</p>
 
   <h3>Ce qui reste sur votre appareil · What stays on your device</h3>
-  <p>Vos lignes et arrêts épinglés, votre choix de localisation, votre clé STM facultative et une copie hors ligne de l'application sont
+  <p>Vos lignes et arrêts épinglés, vos adresses enregistrées (maison, école, travail), votre choix de localisation, votre clé STM facultative et une copie hors ligne de l'application sont
     gardés uniquement dans le stockage de votre navigateur. Pour tout effacer, supprimez l'application de l'écran d'accueil ou effacez
     les données du site dans les réglages du navigateur.</p>
-  <p class="en">Your pinned lines and stops, your location choice, your optional STM key and an offline copy of the app are kept only in
+  <p class="en">Your pinned lines and stops, your saved addresses (home, school, work), your location choice, your optional STM key and an offline copy of the app are kept only in
     your browser's storage. To erase them, remove the app from your home screen or clear the site's data in your browser settings.</p>
 
   <h3>Services qui reçoivent des données techniques · Services that receive technical data</h3>
