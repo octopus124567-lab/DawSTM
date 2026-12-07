@@ -1,26 +1,33 @@
 // Prochain Arrêt service worker: keeps the app + timetable on the phone so it opens
 // instantly and works without signal (live positions need a connection).
 // Bump VERSION whenever you upload new files.
-const VERSION = "pa-2026-12-06j";
+const VERSION = "pa-2026-12-06k";
+// The timetable (about 8 MB) lives in its own cache so app updates don't download it again.
+// Bump DATA only when the files in data/ are rebuilt (new GTFS).
+const DATA = "data-2026-12-06";
+const DATA_FILES = ["data/static.json", "data/timetable.bin", "data/model.json", "data/segtimes.bin"];
 const SHELL = ["./", "index.html", "legal.html", "boot.js", "styles.css", "engine.js", "app.js", "manifest.webmanifest",
   "icons/pa-icon-192.png", "icons/pa-apple-touch-icon.png", "icons/logo.svg", "icons/favicon-64.png",
-  "data/static.json", "data/timetable.bin", "data/model.json", "data/segtimes.bin",
-  "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css", "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js",
-  "https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css", "https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js",
-  "https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.0.22/leaflet-maplibre-gl.js"];
+  "https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css", "https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"];
 const TILES = "tiles-v1";   // map tiles survive app updates
 const WALK = "walk-v1";     // the walking network (a few MB) too: downloaded once, replaced only when it changes
 
 self.addEventListener("install", (e) => {
   // cache: "reload" skips the phone's HTTP cache (GitHub Pages keeps files 10 min), so a new
   // version never gets saved with the previous version's files
-  e.waitUntil(caches.open(VERSION)
-    .then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: "reload" }))))
-    .then(() => self.skipWaiting()));
+  const fresh = (u) => new Request(u, { cache: "reload" });
+  e.waitUntil(Promise.all([
+    caches.open(VERSION).then((c) => c.addAll(SHELL.map(fresh))),
+    caches.open(DATA).then(async (c) => {   // only the timetable files this phone doesn't have yet
+      const missing = [];
+      for (const u of DATA_FILES) if (!(await c.match(u))) missing.push(u);
+      if (missing.length) await c.addAll(missing.map(fresh));
+    }),
+  ]).then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", (e) => {
   e.waitUntil(caches.keys()
-    .then((ks) => Promise.all(ks.filter((k) => k !== VERSION && k !== TILES && k !== WALK).map((k) => caches.delete(k))))   // also clears old DawSTM caches
+    .then((ks) => Promise.all(ks.filter((k) => ![VERSION, DATA, TILES, WALK].includes(k)).map((k) => caches.delete(k))))   // also clears old DawSTM caches
     .then(() => self.clients.claim()));
 });
 self.addEventListener("fetch", (e) => {

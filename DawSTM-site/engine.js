@@ -375,7 +375,8 @@ const Engine = (() => {
   function startPolling() {
     const tick = () => {
       clearTimeout(pollTimer);
-      if (document.visibilityState === "visible") { poll(); pollDisruptions(); }
+      // the page redraws vehicles once per feed update ("pa-tick"), so nothing else needs its own timer
+      if (document.visibilityState === "visible") { poll().finally(() => dispatchEvent(new Event("pa-tick"))); pollDisruptions(); }
       pollTimer = setTimeout(tick, POLL_MS);
     };
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") tick(); });

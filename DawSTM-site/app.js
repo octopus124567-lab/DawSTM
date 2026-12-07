@@ -37,9 +37,11 @@ const state = {
 // make :active work on iOS so presses feel physical
 document.addEventListener("touchstart", () => {}, { passive: true });
 
-/* ---------------------------------------------------------------- map */
-const map = L.map("map", { zoomControl: false, zoomSnap: 0.25 }).setView(DEFAULT_LOC, 13);
-map.attributionControl.setPrefix(false);
+/* ---------------------------------------------------------------- map
+ * One MapLibre map draws everything on the GPU: the base map, every line, the route you opened, stops,
+ * vehicles and your position. Zooming and panning are native, so nothing lags behind or pops in and out.
+ * Zoom levels in this file are written the usual web-map way (16 = street level); MapLibre counts one
+ * level lower (512-pixel tiles), hence GLZ(). */
 // data licences (CC BY 4.0) need the sources named; STM's terms also ask that unofficial apps say so
 const DATA_CREDIT = tr('Data: STM, exo, REM · <a href="legal.html">Unofficial app · Legal</a>',
   'Données : STM, exo, REM · <a href="legal.html">Appli non officielle · Mentions légales</a>');
@@ -66,7 +68,6 @@ const Theme = {
   },
 };
 const STYLE = { light: "https://tiles.openfreemap.org/styles/positron", dark: "https://tiles.openfreemap.org/styles/dark" };
-let baseGL = null;
 // quieter map (no shops/POIs or house numbers), repainted in the palette only:
 // land = cream (black at night), everything else = a blend of black into cream (or cream into black)
 const PAL = { black: [5, 5, 23], cream: [239, 200, 139] };
@@ -94,176 +95,243 @@ function applyTheme(force = false) {
   const loc = state.gps || DEFAULT_LOC;
   const dark = FORCE_THEME ? FORCE_THEME === "dark" : sunElevation(new Date(), loc[0], loc[1]) < -0.833;
   if (dark === Theme.dark && !force) return;
-  const first = Theme.dark === null;
+  const first = Theme.dark === null, was = Theme.c;
   Theme.dark = dark;
+  if (!first) {   // what's drawn keeps its meaning: old paper/ink/passed become the new ones
+    const now = Theme.c, swap = (x) => (x === was.paper ? now.paper : x === was.ink ? now.ink : x === was.passed ? now.passed : x);
+    for (const f of [...Sel.lines, ...Sel.pts]) for (const k of ["c", "f"]) if (k in f.properties) f.properties[k] = swap(f.properties[k]);
+    MD.sel = FC(Sel.lines); MD.selPts = FC(Sel.pts);
+  }
   document.documentElement.classList.toggle("dark", dark);
   document.querySelector('meta[name="theme-color"]').content = dark ? "#050517" : "#FFFFFF";
-  if (baseGL) {
-    const ml = baseGL.getMaplibreMap();
-    if (!first) { ml.once("style.load", () => tuneMap(ml)); ml.setStyle(dark ? STYLE.dark : STYLE.light, { diff: false }); }
-  }
-  netLayer.eachLayer((l) => l.setStyle(netStyle(l.options._kind, l.options._color)));
+  if (map && !first) map.setStyle(dark ? STYLE.dark : STYLE.light, { diff: false });   // our layers come back on style.load
   if (!first && state.view) { state.drawnKey = null; render(); }
-  if (accCircle) accCircle.setStyle({ color: Theme.c.accent });
 }
 
-// clean vector basemap (OpenFreeMap Positron / Dark, no key needed); muted raster tiles if WebGL is unavailable
-(function baseMap() {
+const GLZ = (z) => z - 1;
+const PHONE = matchMedia("(max-width: 760px)");
+const FC = (features) => ({ type: "FeatureCollection", features });
+const lngLat = (p) => [p[1], p[0]];
+let map = null;
+(function createMap() {
   const loc = DEFAULT_LOC;
   Theme.dark = FORCE_THEME ? FORCE_THEME === "dark" : sunElevation(new Date(), loc[0], loc[1]) < -0.833;
   document.documentElement.classList.toggle("dark", Theme.dark);
-  const gl = (() => { try { return !!document.createElement("canvas").getContext("webgl"); } catch { return false; } })();
-  if (gl && window.maplibregl && L.maplibreGL) {
-    baseGL = L.maplibreGL({ style: Theme.dark ? STYLE.dark : STYLE.light, interactive: false,
-      attribution: `<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> <a href="https://openmaptiles.org" target="_blank" rel="noopener">© OpenMapTiles</a> <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a> · ${DATA_CREDIT}` }).addTo(map);
-    const ml = baseGL.getMaplibreMap();
-    // repaint as soon as the style arrives (not after every tile has loaded)
-    if (ml.isStyleLoaded()) tuneMap(ml); else ml.once("style.load", () => tuneMap(ml));
-  } else {
-    document.body.classList.add("raster");
-    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19,
-      attribution: `<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a> · ${DATA_CREDIT}` }).addTo(map);
+  const gl = (() => { try { const c = document.createElement("canvas"); return !!(c.getContext("webgl2") || c.getContext("webgl")); } catch { return false; } })();
+  if (!gl || !window.maplibregl) {
+    document.body.classList.add("no-map");
+    $("#map").innerHTML = `<div class="no-map-msg">${tr("The map needs WebGL, which this browser has turned off. Everything else works.",
+      "La carte a besoin de WebGL, désactivé dans ce navigateur. Tout le reste fonctionne.")}</div>`;
+    return;
+  }
+  map = new maplibregl.Map({ container: "map", style: Theme.dark ? STYLE.dark : STYLE.light,
+    center: lngLat(loc), zoom: GLZ(13), minZoom: GLZ(8), maxZoom: GLZ(19.5), maxBounds: [[-75.5, 44.7], [-72.0, 46.6]],
+    attributionControl: false, dragRotate: false, pitchWithRotate: false, touchPitch: false, renderWorldCopies: false,
+    fadeDuration: 0, maxTileCacheSize: 200, cancelPendingTileRequestsWhileZooming: true });
+  map.touchZoomRotate.disableRotation();
+  map.keyboard.disableRotation();
+  map.addControl(new maplibregl.AttributionControl({ compact: PHONE.matches, customAttribution: DATA_CREDIT }), "bottom-right");   // the map style adds its own OpenFreeMap / OpenStreetMap credits
+  map.on("style.load", installLayers);
+  // the map area changes size on desktop when the window does; on the phone it never does
+  if (window.ResizeObserver) {
+    let rq = 0;
+    new ResizeObserver(() => { cancelAnimationFrame(rq); rq = requestAnimationFrame(() => map.resize()); }).observe($("#map"));
   }
 })();
-// every line, faint, under everything else
-map.createPane("net").style.zIndex = 350;
-const netRenderer = L.canvas({ pane: "net", padding: 0.4 });
-const netLayer = L.layerGroup().addTo(map);
-async function drawNetwork() {
-  const lines = (await api("/api/network")).filter((l) => l.shape.length > 1 && !l.night);
-  lines.sort((a, b) => (a.type === "bus" ? 0 : 1) - (b.type === "bus" ? 0 : 1));   // rail on top
-  for (const l of lines)
-    L.polyline(l.shape, { renderer: netRenderer, interactive: false, lineCap: "round", lineJoin: "round", smoothFactor: 1.5,
-      _kind: l.type, _color: l.color, ...netStyle(l.type, l.color) }).addTo(netLayer);
-}
-// zoomed right out the bus web gets thinner and fainter so the metro/REM lines read clearly
-const netFar = () => (map.getZoom() < 12 ? 2 : map.getZoom() < 13.5 ? 1 : 0);
-function netStyle(kind, color) {
-  const bus = kind === "bus", far = netFar();
-  // every line in its own colour, faint for buses
-  return { color: "#" + color, weight: bus ? [1.6, 1.2, 0.8][far] : [3, 2.6, 2.2][far],
-    opacity: bus ? (Theme.dark ? 0.2 : 0.16) * [1, 0.8, 0.6][far] : Theme.dark ? 0.6 : 0.5 };
-}
-let netFarNow = null;
-function restyleNet() {
-  if (netFar() === netFarNow) return;
-  netFarNow = netFar();
-  netLayer.eachLayer((l) => l.setStyle(netStyle(l.options._kind, l.options._color)));
-}
-const setNetFade = (on) => map.getPane("net").classList.toggle("faded", on);
-const selLayer = L.layerGroup().addTo(map);
-const stopLayer = L.layerGroup().addTo(map);
-const vehLayer = L.layerGroup().addTo(map);
-const vehMarkers = new Map();
-// fallback (no WebGL): zoomed out, vehicles are tiny dots painted on one canvas instead of HTML icons
-map.createPane("vdots").style.zIndex = 590;
-const dotRenderer = L.canvas({ pane: "vdots", padding: 0.3 });
-const vehDots = new Map();
-let meMarker = null, accCircle = null;
+const lz = () => (map ? map.getZoom() + 1 : 13);
 
-/* ---------------------------------------------------------------- vehicles drawn by the GPU
- * Every bus and train is drawn by a small transparent MapLibre map stacked over the route lines.
- * Sizes are smooth functions of the zoom (specks for the whole island, numbered badges up close),
- * so nothing pops in or out while you zoom or pan, and the GPU does all the work. */
-const PHONE = matchMedia("(max-width: 760px)");
-let vehGL = null;            // { ml, ready }
-// zoom curve in Leaflet zoom levels (the GL layer runs one level lower, so shift every stop)
-const zcurve = (kind, ...stops) => ["interpolate", kind, ["zoom"], ...stops.map((x, i) => (i % 2 ? x : x - 1))];
+// everything we draw lives in these GeoJSON sources (kept here so a theme change can put it back)
+const MD = { net: FC([]), sel: FC([]), selPts: FC([]), stops: FC([]), veh: FC([]), me: FC([]) };
+function setData(id, fc) {
+  MD[id] = fc;
+  const s = map && map.getSource(id);
+  if (s) s.setData(fc);
+}
+// zoom curve in web-map zoom levels
+const zcurve = (kind, ...stops) => ["interpolate", kind, ["zoom"], ...stops.map((x, i) => (i % 2 ? x : GLZ(x)))];
 const VEH_R = (m) => zcurve(["exponential", 1.5],
   9, ["*", 1.4, m], 11, ["*", 2.2, m], 12.5, ["*", 3.4, m], 13.5, ["*", 6, m], 14.5, ["*", 10.5, m], 15.5, ["*", 12.5, m], 17, ["*", 13.5, m]);
-function initVehGL() {
-  map.createPane("vehgl").style.zIndex = 590;
-  const M = ["get", "m"], SW = ["get", "sw"], TS = ["get", "ts"];
-  const lay = L.maplibreGL({ pane: "vehgl", interactive: false, padding: 0.15, fadeDuration: 0,
-    style: { version: 8, glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
-      sources: { veh: { type: "geojson", data: { type: "FeatureCollection", features: [] } } },
-      layers: [
-        // heading arrow just outside the badge (buses with a bearing, from mid zoom)
-        { id: "veh-arrow", type: "symbol", source: "veh", filter: ["==", ["get", "arrow"], 1],
-          layout: { "icon-image": ["get", "arrowImg"], "icon-rotate": ["get", "bearing"], "icon-rotation-alignment": "map",
-            "icon-size": zcurve(["exponential", 1.5], 13.5, ["*", 0.53, M], 14.5, ["*", 0.93, M], 15.5, ["*", 1.1, M], 17, ["*", 1.18, M]),
-            "icon-allow-overlap": true, "icon-ignore-placement": true, "symbol-sort-key": ["get", "z"] },
-          paint: { "icon-opacity": zcurve(["linear"], 13.4, 0, 13.9, 1) } },
-        { id: "veh-dot", type: "circle", source: "veh",
-          layout: { "circle-sort-key": ["get", "z"] },
-          paint: { "circle-radius": VEH_R(M), "circle-color": ["get", "color"],
-            "circle-opacity": ["get", "op"], "circle-stroke-opacity": ["get", "op"],
-            "circle-stroke-color": ["get", "ring"],
-            "circle-stroke-width": zcurve(["linear"], 10, ["*", 0.5, SW], 12.5, ["*", 0.9, SW], 14, ["*", 2, SW], 15, ["*", 2.5, SW]) } },
-        // the line number fades in once the badges are big enough to read
-        { id: "veh-label", type: "symbol", source: "veh", filter: ["==", ["get", "lbl"], 1],
-          layout: { "text-field": ["get", "label"], "text-font": ["Noto Sans Bold"],
-            "text-size": zcurve(["linear"], 13.8, ["*", 6.5, TS], 15, ["*", 10.5, TS], 16, ["*", 11.5, TS]),
-            "text-allow-overlap": true, "text-ignore-placement": true, "text-letter-spacing": -0.04, "symbol-sort-key": ["get", "z"] },
-          paint: { "text-color": ["get", "tc"], "text-opacity": zcurve(["linear"], 13.7, 0, 14.2, 1) } },
-      ] } }).addTo(map);
-  const ml = lay.getMaplibreMap();
-  vehGL = { ml, ready: false, lay };
-  ml.on("load", () => {
-    // arrow images (one per ring colour), drawn at 2x for sharpness
-    for (const [name, col] of [["arrow-cream", "#EFC88B"], ["arrow-black", "#050517"]]) {
-      const c = document.createElement("canvas"); c.width = c.height = 128;
-      const g = c.getContext("2d"); g.fillStyle = col; g.beginPath();
-      g.moveTo(64, 20); g.lineTo(74, 35); g.lineTo(54, 35); g.closePath(); g.fill();
-      ml.addImage(name, g.getImageData(0, 0, 128, 128), { pixelRatio: 2 });
-    }
-    vehGL.ready = true;
-    renderVehicles();
-  });
-  // taps / hover: find the vehicle under the pointer (generous radius for fingers)
-  const hit = (latlng, r) => {
-    if (!vehGL.ready) return null;
-    const p = ml.project([latlng.lng, latlng.lat]);
-    const fs = ml.queryRenderedFeatures([[p.x - r, p.y - r], [p.x + r, p.y + r]], { layers: ["veh-dot"] });
-    let best = null, bd = Infinity;
-    for (const f of fs) {
-      const q = ml.project(f.geometry.coordinates), dd = (q.x - p.x) ** 2 + (q.y - p.y) ** 2 - f.properties.z * 50;
-      if (dd < bd) { bd = dd; best = f; }
-    }
-    return best;
+let netFade = 1;
+// every line in its own colour; zoomed right out the bus web gets thinner and fainter so the metro/REM lines read clearly
+function netPaint(bus) {
+  const op = bus ? (Theme.dark ? 0.2 : 0.16) : Theme.dark ? 0.6 : 0.5;
+  return {
+    "line-width": bus ? zcurve(["linear"], 11.5, 0.8, 13.5, 1.2, 14.5, 1.6) : zcurve(["linear"], 11.5, 2.2, 13.5, 2.6, 14.5, 3),
+    "line-opacity": bus ? zcurve(["linear"], 11.5, op * 0.6 * netFade, 13.5, op * 0.8 * netFade, 14.5, op * netFade) : op * netFade,
   };
-  map.on("click", (e) => { const f = hit(e.latlng, 14); if (f) go({ type: "trip", id: f.properties.trip }); });
-  const tip = L.tooltip({ className: "vt", direction: "top", offset: [0, -12] });
+}
+function setNetFade(on) {
+  const f = on ? 0.35 : 1;
+  if (f === netFade) return;
+  netFade = f;
+  if (!map || !map.getLayer("net-bus")) return;
+  for (const [id, bus] of [["net-bus", true], ["net-rail", false]]) map.setPaintProperty(id, "line-opacity", netPaint(bus)["line-opacity"]);
+}
+function installLayers() {
+  tuneMap(map);
+  for (const id of Object.keys(MD)) if (!map.getSource(id)) map.addSource(id, { type: "geojson", data: MD[id], ...(id === "net" ? { tolerance: 0.5 } : {}) });
+  for (const [name, col] of [["arrow-cream", "#EFC88B"], ["arrow-black", "#050517"]]) {   // heading arrows, drawn at 2x
+    if (map.hasImage(name)) continue;
+    const c = document.createElement("canvas"); c.width = c.height = 128;
+    const g = c.getContext("2d"); g.fillStyle = col; g.beginPath();
+    g.moveTo(64, 20); g.lineTo(74, 35); g.lineTo(54, 35); g.closePath(); g.fill();
+    map.addImage(name, g.getImageData(0, 0, 128, 128), { pixelRatio: 2 });
+  }
+  const C = Theme.c, round = { "line-cap": "round", "line-join": "round" };
+  const add = (l) => { if (!map.getLayer(l.id)) map.addLayer(l); };
+  add({ id: "net-bus", type: "line", source: "net", filter: ["==", ["get", "bus"], 1], layout: round, paint: { "line-color": ["get", "c"], ...netPaint(true) } });
+  add({ id: "net-rail", type: "line", source: "net", filter: ["==", ["get", "bus"], 0], layout: round, paint: { "line-color": ["get", "c"], ...netPaint(false) } });
+  // the route / trip / directions you opened
+  const selLine = (id, kind, extra = {}) => add({ id, type: "line", source: "sel", filter: ["==", ["get", "kind"], kind], layout: round,
+    paint: { "line-color": ["get", "c"], "line-width": ["get", "w"], "line-opacity": ["get", "o"], ...extra } });
+  selLine("sel-case", "case");
+  selLine("sel-dash", "dash", { "line-dasharray": [1.3, 2.7] });
+  selLine("sel-solid", "solid");
+  selLine("sel-dot", "dot", { "line-dasharray": [0, 2] });
+  // stops around you, once zoomed in close
+  add({ id: "stop-dot", type: "circle", source: "stops", minzoom: GLZ(16.5),
+    paint: { "circle-radius": 3.5, "circle-color": C.paper, "circle-stroke-color": C.ink, "circle-stroke-width": 1.5, "circle-stroke-opacity": 0.7 } });
+  add({ id: "sel-pt", type: "circle", source: "selPts",
+    paint: { "circle-radius": ["get", "r"], "circle-color": ["get", "f"], "circle-stroke-color": ["get", "c"], "circle-stroke-width": ["get", "sw"],
+      "circle-opacity": ["get", "o"], "circle-stroke-opacity": ["get", "o"] } });
+  // your position's accuracy
+  add({ id: "me-acc", type: "circle", source: "me", paint: { "circle-radius": 0, "circle-color": C.accent, "circle-opacity": 0.08,
+    "circle-stroke-color": C.accent, "circle-stroke-width": 1, "circle-stroke-opacity": 0.5, "circle-pitch-alignment": "map" } });
+  // vehicles: sizes are smooth functions of the zoom (specks for the whole island, numbered badges up close)
+  const M = ["get", "m"], SW = ["get", "sw"], TS = ["get", "ts"];
+  add({ id: "veh-arrow", type: "symbol", source: "veh", filter: ["==", ["get", "arrow"], 1],
+    layout: { "icon-image": ["get", "arrowImg"], "icon-rotate": ["get", "bearing"], "icon-rotation-alignment": "map",
+      "icon-size": zcurve(["exponential", 1.5], 13.5, ["*", 0.53, M], 14.5, ["*", 0.93, M], 15.5, ["*", 1.1, M], 17, ["*", 1.18, M]),
+      "icon-allow-overlap": true, "icon-ignore-placement": true, "symbol-sort-key": ["get", "z"] },
+    paint: { "icon-opacity": zcurve(["linear"], 13.4, 0, 13.9, 1) } });
+  add({ id: "veh-dot", type: "circle", source: "veh", layout: { "circle-sort-key": ["get", "z"] },
+    paint: { "circle-radius": VEH_R(M), "circle-color": ["get", "color"], "circle-opacity": ["get", "op"], "circle-stroke-opacity": ["get", "op"],
+      "circle-stroke-color": ["get", "ring"],
+      "circle-stroke-width": zcurve(["linear"], 10, ["*", 0.5, SW], 12.5, ["*", 0.9, SW], 14, ["*", 2, SW], 15, ["*", 2.5, SW]) } });
+  add({ id: "veh-label", type: "symbol", source: "veh", filter: ["==", ["get", "lbl"], 1],
+    layout: { "text-field": ["get", "label"], "text-font": ["Noto Sans Bold"],
+      "text-size": zcurve(["linear"], 13.8, ["*", 6.5, TS], 15, ["*", 10.5, TS], 16, ["*", 11.5, TS]),
+      "text-allow-overlap": true, "text-ignore-placement": true, "text-letter-spacing": -0.04, "symbol-sort-key": ["get", "z"] },
+    paint: { "text-color": ["get", "tc"], "text-opacity": zcurve(["linear"], 13.7, 0, 14.2, 1) } });
+  setAccRadius();
+}
+
+// ---- the route you opened: lines and points, with what a tap on each point does
+const Sel = { lines: [], pts: [], acts: [] };
+let selAnim = 0;
+function selClear() { cancelAnimationFrame(selAnim); Sel.lines = []; Sel.pts = []; Sel.acts = []; selFlush(); }
+function selLine(coords, c, w, o = 1, kind = "solid") {
+  const f = { type: "Feature", geometry: { type: "LineString", coordinates: coords.map(lngLat) }, properties: { c, w, o, kind } };
+  Sel.lines.push(f);
+  return f;
+}
+function selPt(ll, { r, c, sw, f, o = 1, name = "", act = null }) {
+  const k = act ? Sel.acts.push(act) - 1 : -1;
+  Sel.pts.push({ type: "Feature", geometry: { type: "Point", coordinates: lngLat(ll) }, properties: { r, c, sw, f, o, name, k } });
+}
+function selFlush() { setData("sel", FC(Sel.lines)); setData("selPts", FC(Sel.pts)); }
+// draw a line in from its start (the route you just opened)
+function selDrawIn(...feats) {
+  const full = feats.map((f) => f.geometry.coordinates);
+  const t0 = performance.now(), DUR = 650;
+  const step = (now) => {
+    const k = Math.min(1, (now - t0) / DUR), e = 1 - Math.pow(1 - k, 3);
+    feats.forEach((f, i) => { f.geometry.coordinates = full[i].slice(0, Math.max(2, Math.ceil(full[i].length * e))); });
+    setData("sel", FC(Sel.lines));
+    if (k < 1) selAnim = requestAnimationFrame(step);
+  };
+  cancelAnimationFrame(selAnim);
+  selAnim = requestAnimationFrame(step);
+}
+function setStops(list) {
+  setData("stops", FC(list.map((s) => ({ type: "Feature", geometry: { type: "Point", coordinates: [s.lon, s.lat] }, properties: { name: s.name, id: s.stop_id } }))));
+}
+
+// ---- taps and hover: the nearest thing under the finger (generous radius), points before vehicles before stops
+function featuresAt(pt, r) {
+  if (!map) return [];
+  const layers = ["sel-pt", "veh-dot", "stop-dot"].filter((l) => map.getLayer(l));
+  const fs = map.queryRenderedFeatures([[pt.x - r, pt.y - r], [pt.x + r, pt.y + r]], { layers });
+  const rank = { "sel-pt": 0, "veh-dot": 1, "stop-dot": 2 };
+  return fs.map((f) => {
+    const q = map.project(f.geometry.coordinates);
+    return { f, d: (q.x - pt.x) ** 2 + (q.y - pt.y) ** 2 - (f.layer.id === "veh-dot" ? (f.properties.z || 0) * 50 : 0) + rank[f.layer.id] * 30 };
+  }).sort((a, b) => a.d - b.d).map((x) => x.f);
+}
+const tipOf = (f) => (f.layer.id === "veh-dot" ? f.properties.tip : esc(f.properties.name || ""));
+let tipPopup = null;
+function showTip(f, sticky) {
+  if (!map) return;
+  tipPopup ??= new maplibregl.Popup({ closeButton: false, closeOnClick: false, className: "vt", offset: 12, maxWidth: "260px" });
+  tipPopup.setLngLat(f.geometry.coordinates).setHTML(tipOf(f)).addTo(map);
+  clearTimeout(showTip.t);
+  if (sticky) showTip.t = setTimeout(() => tipPopup.remove(), 2500);
+}
+if (map) {
+  map.on("click", (e) => {
+    const f = featuresAt(e.point, 16)[0];
+    if (!f) { if (tipPopup) tipPopup.remove(); return; }
+    const p = f.properties;
+    if (f.layer.id === "veh-dot") return go({ type: "trip", id: p.trip });
+    if (f.layer.id === "stop-dot") return go({ type: "stop", id: p.id });
+    if (p.k >= 0 && Sel.acts[p.k]) return Sel.acts[p.k]();
+    if (p.name) showTip(f, true);   // a point you can't open: just say what it is
+  });
   let hoverT = 0;
   map.on("mousemove", (e) => {
     if (PHONE.matches || performance.now() - hoverT < 60) return;
     hoverT = performance.now();
-    const f = hit(e.latlng, 6);
-    map.getContainer().style.cursor = f ? "pointer" : "";
-    if (f) { tip.setLatLng([f.geometry.coordinates[1], f.geometry.coordinates[0]]).setContent(f.properties.tip); map.openTooltip(tip); }
-    else map.closeTooltip(tip);
+    const f = featuresAt(e.point, 7)[0];
+    map.getCanvas().style.cursor = f ? "pointer" : "";
+    if (f && tipOf(f)) showTip(f, false); else if (tipPopup) tipPopup.remove();
   });
+  map.on("mouseout", () => tipPopup && tipPopup.remove());
 }
-if (baseGL) initVehGL();
+
+// ---- where you are
+let meMarker = null, meAcc = null;
+function drawMe(ll, acc) {
+  if (!map) return;
+  if (!meMarker) {
+    const el = document.createElement("div"); el.className = "me";
+    meMarker = new maplibregl.Marker({ element: el }).setLngLat(lngLat(ll)).addTo(map);
+  } else meMarker.setLngLat(lngLat(ll));
+  meAcc = { ll, acc: Math.min(acc || 30, 400) };
+  setData("me", FC([{ type: "Feature", geometry: { type: "Point", coordinates: lngLat(ll) }, properties: {} }]));
+  setAccRadius();
+}
+// accuracy circle in metres: pixels = metres / (metres per pixel), which halves with every zoom level
+function setAccRadius() {
+  if (!meAcc || !map || !map.getLayer("me-acc")) return;
+  const k = meAcc.acc / (78271.517 * Math.cos(meAcc.ll[0] * Math.PI / 180));
+  map.setPaintProperty("me-acc", "circle-radius", ["interpolate", ["exponential", 2], ["zoom"], 0, k, 22, k * 2 ** 22]);
+}
+
+// every line, faint, under everything else
+async function drawNetwork() {
+  const lines = (await api("/api/network")).filter((l) => l.shape.length > 1 && !l.night);
+  setData("net", FC(lines.map((l) => ({ type: "Feature", geometry: { type: "LineString", coordinates: l.shape.map(lngLat) },
+    properties: { c: "#" + l.color, bus: l.type === "bus" ? 1 : 0 } }))));
+}
+
 // phone: the list covers the bottom of the map, so aim at the part you can actually see
 function visPad() {
   if (!PHONE.matches || state.searching) return [0, 0];
   const mapH = state.sheet === "low" ? innerHeight - SHEET_PEEK : innerHeight * 0.46;
   return [64, innerHeight - mapH + 18];
 }
-function flyVis(ll, z, opts) {
+function flyVis(ll, z, opts = {}) {
+  if (!map) return;
   const [t, b] = visPad();
-  map.flyTo(map.unproject(map.project(ll, z).add([0, (b - t) / 2]), z), z, opts);
+  map.flyTo({ center: lngLat(ll), zoom: GLZ(z), padding: { top: t, bottom: b, left: 0, right: 0 }, duration: (opts.duration ?? 0.8) * 1000, essential: true });
 }
-function flyBoundsVis(bounds, { padding = [30, 30], ...opts } = {}) {
+function flyBoundsVis(pts, { padding = [30, 30], duration = 0.8, maxZoom = 18 } = {}) {
+  if (!map || !pts.length) return;
+  let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
+  for (const [la, lo] of pts) { if (lo < w) w = lo; if (lo > e) e = lo; if (la < s) s = la; if (la > n) n = la; }
   const [t, b] = visPad();
-  map.flyToBounds(bounds, { ...opts, paddingTopLeft: [padding[0], padding[1] + t], paddingBottomRight: [padding[0], padding[1] + b] });
-}
-
-map.getContainer().classList.add("anim");
-map.on("zoomstart", () => map.getContainer().classList.remove("anim"));
-map.on("zoomend", () => { restyleNet(); showStops(); setTimeout(() => map.getContainer().classList.add("anim"), 60); });
-map.on("moveend", () => { if (!vehGL) renderVehicles(); });
-// keep Leaflet in step when the map area changes size (sheet dragged, search opened)
-if (window.ResizeObserver) {
-  let rq = 0;
-  new ResizeObserver(() => { cancelAnimationFrame(rq); rq = requestAnimationFrame(() => map.invalidateSize({ pan: false, debounceMoveend: true })); })
-    .observe(map.getContainer());
-}
-// individual stops only appear once you zoom in close
-function showStops() {
-  if (map.getZoom() >= 16.5) { if (!map.hasLayer(stopLayer)) stopLayer.addTo(map); }
-  else if (map.hasLayer(stopLayer)) map.removeLayer(stopLayer);
+  map.fitBounds([[w, s], [e, n]], { padding: { top: padding[1] + t, bottom: padding[1] + b, left: padding[0], right: padding[0] },
+    maxZoom: GLZ(maxZoom), duration: duration * 1000, essential: true });
 }
 
 /* ---------------------------------------------------------------- helpers */
@@ -547,19 +615,20 @@ async function render({ first = false, dir = null } = {}) {
 }
 
 /* ---------------------------------------------------------------- location (follows your GPS) */
-function drawMe(ll, acc) {
-  if (!meMarker) {
-    meMarker = L.marker(ll, { zIndexOffset: 2000, interactive: false,
-      icon: L.divIcon({ className: "", html: '<div class="me"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }) }).addTo(map);
-    accCircle = L.circle(ll, { radius: acc || 30, color: Theme.c.accent, weight: 1, fillOpacity: 0.08, interactive: false }).addTo(map);
-  } else {
-    meMarker.setLatLng(ll);
-    accCircle.setLatLng(ll).setRadius(acc || 30);
-  }
-}
+/* Battery: network/Wi-Fi accuracy (tens of metres) is plenty for nearby stops, and it costs far less than GPS.
+ * The watch stops while the app is in the background and starts again when you come back. */
+let gpsWatch = null;
 function startGPS() {
   if (!navigator.geolocation) { state.gpsState = "denied"; return; }
-  navigator.geolocation.watchPosition((p) => {
+  if (gpsWatch != null) return;
+  if (!startGPS.wired) {
+    startGPS.wired = true;
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) { if (gpsWatch != null) { navigator.geolocation.clearWatch(gpsWatch); gpsWatch = null; } }
+      else if (state.gpsState === "ok" || state.gpsState === "pending") startGPS();
+    });
+  }
+  gpsWatch = navigator.geolocation.watchPosition((p) => {
     const ll = [p.coords.latitude, p.coords.longitude];
     if (!(ll[0] > 45.3 && ll[0] < 45.8 && ll[1] > -74.1 && ll[1] < -73.3)) {
       state.gpsState = "outside";
@@ -577,7 +646,7 @@ function startGPS() {
     else if (!state.lastNearby || distM(ll, state.lastNearby) > 75) render();
   }, (e) => {
     if (e.code === 1) { state.gpsState = "denied"; if (state.view?.type === "home") render({ first: true }); }
-  }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 });
+  }, { enableHighAccuracy: false, maximumAge: 30000, timeout: 20000 });
 }
 /* Location is off until you turn it on (privacy by default). Once allowed, it starts by itself next time. */
 async function initLocation() {
@@ -596,7 +665,7 @@ function enableLocation() {
 }
 $("#locate").onclick = () => {
   if (state.gpsState === "off") return enableLocation();
-  if (state.gps) flyVis(state.gps, Math.max(map.getZoom(), 16), { duration: 0.7 });
+  if (state.gps) flyVis(state.gps, Math.max(lz(), 16), { duration: 0.7 });
   else if (state.gpsState === "denied") locationHelp();
   if (state.view?.type === "home") render();
 };
@@ -614,7 +683,7 @@ function locationHelp() {
 /* ---------------------------------------------------------------- home: nearby lines (one card per line) */
 async function viewHome(first) {
   state.focusRoute = state.focusDir = state.focusTrip = null;
-  if (first) { selLayer.clearLayers(); state.drawnKey = null; renderVehicles(); }
+  if (first) { selClear(); state.drawnKey = null; renderVehicles(); }
   if (state.gpsState === "pending" && Date.now() - bootAt < 6000) {
     panel.innerHTML = `<div class="finding"><div class="radar"></div>${tr("Finding your location…", "Recherche de votre position…")}</div>`;
     setTimeout(() => { if (state.view?.type === "home" && !state.gps) render({ first: true }); }, 6200 - (Date.now() - bootAt));
@@ -626,12 +695,7 @@ async function viewHome(first) {
   const d = await api(`/api/nearby?lat=${loc[0]}&lon=${loc[1]}&radius=650`);
   if (state.view.type !== "home" || state.searching) return;
 
-  stopLayer.clearLayers();
-  d.stops.forEach((s) => {
-    L.circleMarker([s.lat, s.lon], { radius: 3.5, color: Theme.c.ink, weight: 1.5, opacity: 0.7, fillColor: Theme.c.paper, fillOpacity: 1 })
-      .bindTooltip(esc(s.name)).on("click", () => go({ type: "stop", id: s.stop_id })).addTo(stopLayer);
-  });
-  showStops();
+  setStops(d.stops);
 
   // merge the two directions of each line into one card
   const lines = new Map();
@@ -695,18 +759,6 @@ function nearestIdx(stops, loc) {
   stops.forEach((s, i) => { const d = distM(loc, [s.lat, s.lon]); if (d < bd) { bd = d; bi = i; } });
   return bi;
 }
-function animateDraw(pl) {
-  const el = pl.getElement && pl.getElement();
-  if (!el || !el.getTotalLength) return;
-  const len = el.getTotalLength();
-  el.style.strokeDasharray = `${len}`;
-  el.style.strokeDashoffset = `${len}`;
-  el.getBoundingClientRect();
-  el.style.transition = "stroke-dashoffset 1s cubic-bezier(.3,.7,.2,1)";
-  el.style.strokeDashoffset = "0";
-  setTimeout(() => { el.style.transition = ""; el.style.strokeDasharray = ""; el.style.strokeDashoffset = ""; }, 1100);
-}
-
 async function viewRoute(v, first) {
   const det = await getRoute(v.id);
   if (!det.directions.length) { panel.innerHTML = `<div class="empty">${tr("No map for this line.", "Pas de carte pour cette ligne.")}</div>`; return; }
@@ -725,31 +777,31 @@ async function viewRoute(v, first) {
   if (state.drawnKey !== key) {
     const redrawOnly = state.drawnKey && state.drawnKey.startsWith(v.id + "|");
     state.drawnKey = key;
-    selLayer.clearLayers(); stopLayer.clearLayers();
-    for (const o of det.directions) if (o.direction_id !== v.dir && o.shape.length)
-      L.polyline(o.shape, { color, weight: 3, opacity: 0.25, dashArray: "4 8", interactive: false }).addTo(selLayer);
+    selClear(); setStops([]);
+    for (const o of det.directions) if (o.direction_id !== v.dir && o.shape.length > 1) selLine(o.shape, color, 3, 0.35, "dash");
     let j = 0;
     if (S && D.shape.length) {
       let bd = Infinity;
       D.shape.forEach((p, i) => { const dd = distM(p, [S.lat, S.lon]); if (dd < bd) { bd = dd; j = i; } });
     }
     const before = D.shape.slice(0, j + 1), after = D.shape.slice(j);
-    if (before.length > 1) L.polyline(before, { color, weight: 5, opacity: 0.3, interactive: false }).addTo(selLayer);
-    let main = null;
+    if (before.length > 1) selLine(before, color, 5, 0.3);
+    let main = false, draw = [];
     if (after.length > 1) {
-      L.polyline(after, { color: Theme.c.paper, weight: 10, opacity: 0.9, interactive: false }).addTo(selLayer);
-      main = L.polyline(after, { color, weight: 6, opacity: 1, interactive: false }).addTo(selLayer);
-      animateDraw(main);
+      main = true;
+      draw = [selLine(after, Theme.c.paper, 10, 0.9, "case"), selLine(after, color, 6, 1)];
     }
     D.stops.forEach((s, i) => {
-      const passed = i < k;
-      L.circleMarker([s.lat, s.lon], { radius: i === k ? 8 : 4, color: passed ? Theme.c.passed : color,
-        weight: i === k ? 4 : 2, fillColor: Theme.c.paper, fillOpacity: 1 })
-        .bindTooltip(esc(s.name)).on("click", () => { v.stop = s.stop_id; render({ first: true }); }).addTo(selLayer);
+      if (i === k) return;
+      selPt([s.lat, s.lon], { r: 4, c: i < k ? Theme.c.passed : color, sw: 2, f: Theme.c.paper, name: s.name,
+        act: () => { v.stop = s.stop_id; render({ first: true }); } });
     });
-    const bounds = L.latLngBounds((main ? after : D.shape).map((p) => L.latLng(p[0], p[1])));
-    if (state.gps && distM(state.gps, [S.lat, S.lon]) < 1500) bounds.extend(state.gps);
-    if (bounds.isValid()) flyBoundsVis(bounds, { padding: [36, 36], duration: redrawOnly ? 0.6 : 0.9, maxZoom: 16 });
+    if (S) selPt([S.lat, S.lon], { r: 8, c: color, sw: 4, f: Theme.c.paper, name: S.name });   // drawn last: on top
+    selFlush();
+    if (draw.length) selDrawIn(...draw);
+    const pts = main ? after.slice() : D.shape.slice();
+    if (state.gps && S && distM(state.gps, [S.lat, S.lon]) < 1500) pts.push(state.gps);
+    flyBoundsVis(pts, { padding: [36, 36], duration: redrawOnly ? 0.6 : 0.9, maxZoom: 16 });
     renderVehicles();
   }
 
@@ -832,9 +884,10 @@ async function viewStop(id, first) {
   if (state.view.type !== "stop" || state.searching) return;
   state.focusRoute = state.focusDir = state.focusTrip = null;
   if (first) {
-    selLayer.clearLayers(); state.drawnKey = null;
-    L.circleMarker([d.stop.lat, d.stop.lon], { radius: 9, color: Theme.c.accent, weight: 4, fillColor: Theme.c.paper, fillOpacity: 1 }).addTo(selLayer);
-    flyVis([d.stop.lat, d.stop.lon], Math.max(map.getZoom(), 16), { duration: 0.7 });
+    selClear(); state.drawnKey = null;
+    selPt([d.stop.lat, d.stop.lon], { r: 9, c: Theme.c.accent, sw: 4, f: Theme.c.paper, name: d.stop.name });
+    selFlush();
+    flyVis([d.stop.lat, d.stop.lon], Math.max(lz(), 16), { duration: 0.7 });
     renderVehicles();
   }
   const deps = d.departures;
@@ -865,12 +918,12 @@ async function viewTrip(id, first) {
   state.focusTrip = id; state.focusRoute = d.route.route_id; state.focusDir = null;
   const color = "#" + d.route.color;
   if (first) {
-    selLayer.clearLayers(); stopLayer.clearLayers(); state.drawnKey = null;
-    const pl = L.polyline(d.shape, { color, weight: 6, opacity: 0.9 }).addTo(selLayer);
-    d.stops.forEach((s) => L.circleMarker([s.lat, s.lon], { radius: 4, color: s.passed ? Theme.c.passed : color, weight: 2, fillColor: Theme.c.paper, fillOpacity: 1 })
-      .bindTooltip(esc(s.name)).addTo(selLayer));
+    selClear(); setStops([]); state.drawnKey = null;
+    if (d.shape.length > 1) selLine(d.shape, color, 6, 0.9);
+    d.stops.forEach((s) => selPt([s.lat, s.lon], { r: 4, c: s.passed ? Theme.c.passed : color, sw: 2, f: Theme.c.paper, name: s.name }));
+    selFlush();
     if (d.vehicle) flyVis([d.vehicle.lat, d.vehicle.lon], 15, { duration: 0.8 });
-    else if (d.shape.length) flyBoundsVis(pl.getBounds(), { padding: [30, 30], duration: 0.8 });
+    else if (d.shape.length) flyBoundsVis(d.shape, { padding: [30, 30], duration: 0.8 });
     renderVehicles();
   }
   const v = d.vehicle;
@@ -981,7 +1034,7 @@ async function viewPlan(v, first) {
     if (v.res && !v.at && Date.now() - v.resAt > 60000) computePlan(v);
     return;
   }
-  selLayer.clearLayers(); stopLayer.clearLayers(); state.drawnKey = null; renderVehicles();
+  selClear(); setStops([]); state.drawnKey = null; renderVehicles();
   Engine.prepareWalk();
   if (v.setPlace) return viewSetPlace(v);
   const atVal = v.at ? new Date(v.at * 1000).toLocaleTimeString("en-CA", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: TZ }) : "";
@@ -1219,28 +1272,27 @@ function renderPlanResults(v) {
   });
 }
 function drawPlan(o, v, fly = true) {
-  selLayer.clearLayers();
+  selClear();
   if (!o || !v.ends) return;
   const pts = [];
   for (const l of o.legs) {
     if (l.mode === "walk") {
       const ll = l.path && l.path.length > 1 ? l.path : [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]];   // along streets when known
-      L.polyline(ll, { color: Theme.c.ink, weight: 4, opacity: 0.75, dashArray: "1 8", lineCap: "round", interactive: false }).addTo(selLayer);
+      selLine(ll, Theme.c.ink, 4, 0.75, "dot");
       pts.push(...ll);
     } else {
       const c = "#" + l.route.color;
-      L.polyline(l.path, { color: Theme.c.paper, weight: 10, opacity: 0.9, interactive: false }).addTo(selLayer);
-      L.polyline(l.path, { color: c, weight: 6, opacity: 1, interactive: false }).addTo(selLayer);
-      for (const s of [l.from, l.to]) L.circleMarker([s.lat, s.lon], { radius: 5, color: c, weight: 3, fillColor: Theme.c.paper, fillOpacity: 1 })
-        .bindTooltip(esc(s.name)).addTo(selLayer);
+      selLine(l.path, Theme.c.paper, 10, 0.9, "case");
+      selLine(l.path, c, 6, 1);
+      for (const s of [l.from, l.to]) selPt([s.lat, s.lon], { r: 5, c, sw: 3, f: Theme.c.paper, name: s.name });
       pts.push(...l.path);
     }
   }
   const { from, to } = v.ends;
-  L.circleMarker([from.lat, from.lon], { radius: 7, color: Theme.c.paper, weight: 3, fillColor: Theme.c.ink, fillOpacity: 1, interactive: false }).addTo(selLayer);
-  L.circleMarker([to.lat, to.lon], { radius: 9, color: Theme.c.paper, weight: 3, fillColor: Theme.c.accent, fillOpacity: 1 })
-    .bindTooltip(esc(endLabel(v.to))).addTo(selLayer);
-  if (fly && pts.length) flyBoundsVis(L.latLngBounds(pts), { padding: [40, 40], duration: 0.8, maxZoom: 16 });
+  selPt([from.lat, from.lon], { r: 7, c: Theme.c.paper, sw: 3, f: Theme.c.ink });
+  selPt([to.lat, to.lon], { r: 9, c: Theme.c.paper, sw: 3, f: Theme.c.accent, name: endLabel(v.to) });
+  selFlush();
+  if (fly && pts.length) flyBoundsVis(pts, { padding: [40, 40], duration: 0.8, maxZoom: 16 });
 }
 function planDetail(v, first) {
   const o = v.res.options[v.sel];
@@ -1378,11 +1430,16 @@ function vehTip(v, r, rail) {
   return `Bus ${esc(r.short_name)} · ${v.delay == null ? tr("no delay data", "retard inconnu") : v.delay >= 1.5 ? `${Math.round(v.delay)} ${tr("min late", "min de retard")}`
     : v.delay <= -1 ? `${Math.round(-v.delay)} ${tr("min early", "min d'avance")}` : tr("on time", "à l'heure")}`;
 }
-let vPos = new Map(), vTween = 0;   // where each vehicle is drawn right now (GPU mode)
-function renderVehiclesGL() {
-  if (!vehGL.ready) return;
+let vPos = new Map(), vTween = 0;   // where each vehicle is drawn right now
+function renderVehicles() {
+  if (!map) return;
   const { buses, metro, routes } = state.vehicles;
+  // gliding costs battery, so only when zoomed in enough to see vehicles move, and only for the ones on screen
+  const glide = lz() >= 12.5 && !document.hidden;
+  const bb = map.getBounds(), padLo = (bb.getEast() - bb.getWest()) * 0.15, padLa = (bb.getNorth() - bb.getSouth()) * 0.15;
+  const inView = (c) => c[0] > bb.getWest() - padLo && c[0] < bb.getEast() + padLo && c[1] > bb.getSouth() - padLa && c[1] < bb.getNorth() + padLa;
   const items = [];
+  let moving = false;
   for (const v of [...buses, ...metro]) {
     const r = routes[v.route_id] || { color: "CF5C36", text_color: "050517", short_name: v.route_id };
     const isSel = state.focusTrip ? v.trip_id === state.focusTrip : false;
@@ -1390,98 +1447,37 @@ function renderVehiclesGL() {
       (state.focusDir != null && v.direction_id !== state.focusDir));
     const rail = v.kind !== "bus";
     const ring = rail ? "#EFC88B" : ringColor(v.delay);
-    const tip = vehTip(v, r, rail);
     const to = [v.lon, v.lat];
     let from = vPos.get(v.id) || to;
-    if (Math.abs(from[0] - to[0]) + Math.abs(from[1] - to[1]) > 0.012) from = to;   // big jump: don't slide across town
+    if (!glide || Math.abs(from[0] - to[0]) + Math.abs(from[1] - to[1]) > 0.012 || !(inView(from) || inView(to))) from = to;   // jump instead
+    if (from !== to && (from[0] !== to[0] || from[1] !== to[1])) moving = true;
     const label = String(r.short_name);
     items.push({ id: v.id, from, to, props: {
       color: "#" + r.color, tc: "#" + r.text_color, ring, label, ts: label.length > 3 ? 0.72 : 1,
       m: isSel ? 1.3 : off ? 0.7 : rail ? 1.12 : 1, op: off ? 0.3 : 1, sw: isSel ? 1.6 : rail ? 1.3 : 1,
       lbl: off ? 0 : 1, arrow: v.bearing != null && !rail && !off ? 1 : 0,
       arrowImg: ring === "#050517" ? "arrow-black" : "arrow-cream", bearing: v.bearing ?? 0,
-      z: isSel ? 3 : off ? 0 : rail ? 2 : 1, trip: v.trip_id, tip } });
+      z: isSel ? 3 : off ? 0 : rail ? 2 : 1, trip: v.trip_id, tip: vehTip(v, r, rail) } });
   }
-  // glide every vehicle from where it's drawn now to its new position
-  const moving = items.some((it) => it.from[0] !== it.to[0] || it.from[1] !== it.to[1]);
-  const t0 = performance.now(), DUR = 1100;
-  let last = 0;
+  const t0 = performance.now(), DUR = 1000;
+  let last = -1e9;
   const frame = (now) => {
     const k = moving ? Math.min(1, (now - t0) / DUR) : 1;
-    if (k < 1 && now - last < 30) { vTween = requestAnimationFrame(frame); return; }   // ~30 fps is plenty
+    if (k < 1 && now - last < 45) { vTween = requestAnimationFrame(frame); return; }   // ~20 fps is plenty for a glide
     last = now;
     const pos = new Map();
+    const e = k * (2 - k);
     const features = items.map((it) => {
-      const c = k === 1 ? it.to : [it.from[0] + (it.to[0] - it.from[0]) * k, it.from[1] + (it.to[1] - it.from[1]) * k];
+      const c = k === 1 ? it.to : [it.from[0] + (it.to[0] - it.from[0]) * e, it.from[1] + (it.to[1] - it.from[1]) * e];
       pos.set(it.id, c);
       return { type: "Feature", geometry: { type: "Point", coordinates: c }, properties: it.props };
     });
     vPos = pos;
-    vehGL.ml.getSource("veh").setData({ type: "FeatureCollection", features });
+    setData("veh", FC(features));
     vTween = k < 1 ? requestAnimationFrame(frame) : 0;
   };
   cancelAnimationFrame(vTween);
   frame(t0);
-}
-function renderVehicles() {
-  if (vehGL) { renderVehiclesGL(); return; }
-  const { buses, metro, routes } = state.vehicles;
-  const z = map.getZoom();
-  const small = z < 14;
-  const view = map.getBounds().pad(0.25);
-  // dot size follows the zoom: specks for the whole island, small dots closer in
-  const dotR = Math.max(1.6, Math.min(5, (z - 9.5) * 1.05));
-  const seen = new Set(), seenDot = new Set();
-  for (const v of [...buses, ...metro]) {
-    const r = routes[v.route_id] || { color: "CF5C36", text_color: "050517", short_name: v.route_id };
-    const isSel = state.focusTrip ? v.trip_id === state.focusTrip : false;
-    const off = state.focusRoute && (v.route_id !== state.focusRoute ||
-      (state.focusDir != null && v.direction_id !== state.focusDir));
-    const rail = v.kind !== "bus";
-    const ring = rail ? "#EFC88B" : ringColor(v.delay);
-    // full icons only where they help: the vehicle you picked, the line you're viewing, or
-    // everything on screen once zoomed in; the rest are canvas dots (ones off your line dimmed)
-    const big = isSel || (state.focusRoute ? !off : !small && view.contains([v.lat, v.lon]));
-    if (!big) {
-      seenDot.add(v.id);
-      const st = { radius: off ? dotR * 0.75 : rail ? dotR * 1.15 : dotR, fillColor: "#" + r.color,
-        fillOpacity: off ? 0.3 : 1, color: Theme.dark ? "#050517" : "#FFFFFF", weight: z < 12 ? 0.6 : 1.2,
-        opacity: off ? 0.3 : 0.9 };
-      const dk = [st.radius, st.fillColor, st.fillOpacity, st.color, st.weight].join("|");
-      let d = vehDots.get(v.id);
-      if (!d) {
-        d = L.circleMarker([v.lat, v.lon], { renderer: dotRenderer, bubblingMouseEvents: false, ...st })
-          .on("click", () => go({ type: "trip", id: v.trip_id })).addTo(vehLayer);
-        d._dk = dk; vehDots.set(v.id, d);
-      } else {
-        d.setLatLng([v.lat, v.lon]);
-        if (d._dk !== dk) { d._dk = dk; d.setStyle(st); d.setRadius(st.radius); }
-      }
-      continue;
-    }
-    const sm = false;
-    const key = [sm, off, isSel, ring, v.bearing].join("|");
-    seen.add(v.id);
-    let m = vehMarkers.get(v.id);
-    if (!m) {
-      m = L.marker([v.lat, v.lon]).on("click", () => go({ type: "trip", id: v.trip_id }));
-      m.addTo(vehLayer);
-      vehMarkers.set(v.id, m);
-    } else m.setLatLng([v.lat, v.lon]);
-    if (m._key !== key) {
-      m._key = key;
-      const size = sm ? (off ? 8 : 12) : 30;
-      m.setIcon(L.divIcon({ className: "vicon", iconSize: [size, size], iconAnchor: [size / 2, size / 2],
-        html: `<div class="veh ${sm ? "small" : ""} ${off ? "dim" : ""} ${isSel ? "sel" : ""} ${v.kind} ${rail ? "rail" : ""}"
-          style="--c:#${r.color};--tc:#${r.text_color};--ring:${ring};--rot:${v.bearing ?? 0}deg">
-          ${v.bearing != null && v.kind === "bus" ? '<div class="arrow"></div>' : ""}<div class="b">${esc(r.short_name)}</div></div>` }));
-      m.setZIndexOffset(isSel ? 1000 : off ? -100 : rail ? 500 : 0);
-    }
-    const tip = vehTip(v, r, rail);
-    if (m._tip !== tip) { m._tip = tip; m.unbindTooltip().bindTooltip(tip, { className: "vt", direction: "top", offset: [0, -12] }); }
-  }
-  for (const [id, m] of vehMarkers) if (!seen.has(id)) { vehLayer.removeLayer(m); vehMarkers.delete(id); }
-  for (const [id, d] of vehDots) if (!seenDot.has(id)) { vehLayer.removeLayer(d); vehDots.delete(id); }
 }
 
 /* ---------------------------------------------------------------- status, key, model info */
@@ -1684,9 +1680,11 @@ function welcome() {
   render({ first: true });
   loadVehicles(); loadStatus();
   if (!Engine.liveSource()) keyDialog();   // only if there's no shared feed configured
-  setInterval(loadVehicles, 12000);
-  setInterval(loadStatus, 20000);
+  // the live feed updates every 20 s; nothing runs while the app is in the background
+  const visible = () => document.visibilityState === "visible";
+  addEventListener("pa-tick", loadVehicles);
+  setInterval(() => { if (visible()) loadStatus(); }, 20000);
   setInterval(applyTheme, 60000);   // sunrise / sunset
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") applyTheme(); });
+  document.addEventListener("visibilitychange", () => { if (visible()) applyTheme(); });
   setInterval(() => { if (document.visibilityState === "visible") render(); }, 20000);
 })();
