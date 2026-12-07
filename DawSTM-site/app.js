@@ -1682,8 +1682,8 @@ function welcome() {
   if (!Engine.liveSource()) keyDialog();   // only if there's no shared feed configured
   // the live feed updates every 20 s; nothing runs while the app is in the background
   const visible = () => document.visibilityState === "visible";
-  addEventListener("pa-tick", loadVehicles);
-  setInterval(() => { if (visible()) loadStatus(); }, 20000);
+  // the status label follows the same update, so it never shows an old "Connecting…" or "Feed error"
+  addEventListener("pa-tick", () => { loadVehicles(); loadStatus(); });
   setInterval(applyTheme, 60000);   // sunrise / sunset
   document.addEventListener("visibilitychange", () => { if (visible()) applyTheme(); });
   setInterval(() => { if (document.visibilityState === "visible") render(); }, 20000);
