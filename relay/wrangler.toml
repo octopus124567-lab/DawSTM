@@ -6,4 +6,4 @@ compatibility_date = "2026-11-01"
 
 [vars]
 # pages allowed to use the relay (comma separated)
-ALLOWED_ORIGINS = "https://octopus124567-lab.github.io,http://localhost:5058"
+ALLOWED_ORIGINS = "https://octopus124567-lab.github.io,https://prochainarret.ca,https://www.prochainarret.ca,http://localhost:5058"

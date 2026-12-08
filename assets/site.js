@@ -4,7 +4,7 @@
 // "https://play.google.com/store/apps/details?id=io.github.octopus124567_lab.dawstm"
 // Until then the Android button leads to the install-from-Chrome instructions.
 const PLAY_URL = "";
-const APP_URL = "https://octopus124567-lab.github.io/DawSTM/DawSTM-site/";
+const APP_URL = "https://prochainarret.ca/DawSTM-site/";
 
 const html = document.documentElement;
 function setLang(l) {
