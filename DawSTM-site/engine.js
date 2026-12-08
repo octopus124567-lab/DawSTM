@@ -825,6 +825,14 @@ const Engine = (() => {
    * STM metro: its timetable may only be used for trip lengths, so a metro leg costs the expected
    * wait (half the gap between trains) plus the ride time, and no departure time is shown. */
   const WALK_MS = 1.25, DETOUR = 1.25, MAX_ACCESS = 1600, MAX_XFER = 750, XFER_PAD = 60, SAME_STOP_XFER = 90, ROUNDS = 6;
+  /* Changing metro lines inside a station: Lionel-Groulx and Snowdon are built for it (the main connections are
+   * across the platform); Berri-UQAM and Jean-Talon mean stairs and long corridors. */
+  const METRO_XFER = { STATION_M132: 45, STATION_M236: 45, STATION_M146: 180, STATION_M272: 150 };
+  const xferSecs = (si, fromMetro, toMetro) => (fromMetro && toMetro ? METRO_XFER[stops[si].parent] ?? SAME_STOP_XFER : SAME_STOP_XFER);
+  /* Very close to a stop, the street network can send you around a block (you snapped to the wrong side of a
+   * building, or the way through a building or campus isn't mapped): within this distance a walk never counts
+   * as longer than the straight line with the usual detour. */
+  const NEAR_M = 250;
   const walkSecs = (m) => Math.round((m * DETOUR) / WALK_MS);
   let GRID = null, FP = null;
   const GLAT = 0.008, GLON = 0.0115;   // ~890 m x ~900 m cells at Montréal's latitude
@@ -877,7 +885,11 @@ const Engine = (() => {
   const WALK_FILE = "data/walk.bin.gz?v=1";   // bump v when the network is rebuilt
   const KX = 111320 * Math.cos(45.5 * Math.PI / 180), KY = 111132;
   const WCLAT = 0.0025, WCLON = 0.0035;
-  let WG = null, wgLoading = null;
+  let WG = null, wgLoading = null, planQueue = Promise.resolve();
+  // give the screen a turn (taps, typing) without the ~4 ms minimum, or the 1 s minimum in the background, of setTimeout
+  const yieldCh = new MessageChannel(), yieldQ = [];
+  yieldCh.port1.onmessage = () => yieldQ.shift()();
+  const yieldNow = () => (globalThis.scheduler && scheduler.yield ? scheduler.yield() : new Promise((res) => { yieldQ.push(res); yieldCh.port2.postMessage(0); }));
   function loadWalk() {
     if (wgLoading) return wgLoading;
     wgLoading = (async () => {
@@ -898,34 +910,45 @@ const Engine = (() => {
           if (h[k]) { const [t, off, len] = h[k]; g[k] = new TYPES[t](buf, 8 + hl + off, len); }
         // stop tables (where each stop meets the streets, walks between nearby stops) were built for one stop list
         const stopsOk = g.ssE && h.nstops === stops.length && stops[0].id === h.stop0 && stops[stops.length - 1].id === h.stopN;
+        /* Building the network takes a moment on a phone, so it's done in small slices that hand the screen
+         * back between them: typing and tapping never wait for it. */
+        let sliceEnd = performance.now() + 8;
+        const slice = async () => {
+          if (performance.now() < sliceEnd) return;
+          await yieldNow();
+          sliceEnd = performance.now() + 8;
+        };
+        const loop = async (n, fn) => { for (let i = 0; i < n; ) { const stop = Math.min(n, i + 1024); for (; i < stop; i++) fn(i); await slice(); } };
         const [blat, blon] = h.base, sc = h.scale, V = g.vlat.length, E = g.eu.length;
         const lat = new Float64Array(V), lon = new Float64Array(V);
-        for (let i = 0; i < V; i++) { lat[i] = blat + g.vlat[i] * sc; lon[i] = blon + g.vlon[i] * sc; }
+        await loop(V, (i) => { lat[i] = blat + g.vlat[i] * sc; lon[i] = blon + g.vlon[i] * sc; });
         const plat = new Float64Array(g.glat.length), plon = new Float64Array(g.glat.length);
-        for (let i = 0; i < plat.length; i++) { plat[i] = blat + g.glat[i] * sc; plon[i] = blon + g.glon[i] * sc; }
+        await loop(plat.length, (i) => { plat[i] = blat + g.glat[i] * sc; plon[i] = blon + g.glon[i] * sc; });
         // adjacency (each edge listed at both ends)
         const deg = new Uint32Array(V + 1);
-        for (let e = 0; e < E; e++) { deg[g.eu[e] + 1]++; deg[g.ev[e] + 1]++; }
+        await loop(E, (e) => { deg[g.eu[e] + 1]++; deg[g.ev[e] + 1]++; });
         for (let i = 0; i < V; i++) deg[i + 1] += deg[i];
         const adj = new Uint32Array(2 * E), fill = deg.slice(0, V);
-        for (let e = 0; e < E; e++) { adj[fill[g.eu[e]]++] = e; adj[fill[g.ev[e]]++] = e; }
-        WG = { V, E, lat, lon, plat, plon, eu: g.eu, ev: g.ev, elen: g.elen, goff: g.goff, adjOff: deg, adj, grid: new Map(),
+        await loop(E, (e) => { adj[fill[g.eu[e]]++] = e; adj[fill[g.ev[e]]++] = e; });
+        const W = { V, E, lat, lon, plat, plon, eu: g.eu, ev: g.ev, elen: g.elen, goff: g.goff, adjOff: deg, adj, grid: new Map(),
           st: stopsOk ? { e: g.ssE, a: g.ssA, o: g.ssO, fpOff: g.fpOff, fpTo: g.fpTo, fpM: g.fpM } : null,
           bufs: [0, 1, 2].map(() => ({ dist: new Float64Array(V).fill(Infinity), par: new Int32Array(V), touched: [] })) };
-        // segment grid for snapping a point to the nearest street
-        for (let e = 0; e < E; e++) {
-          const pts = edgePts(e);
-          for (let k = 0; k + 1 < pts.length; k++) {
-            const [a1, o1] = pts[k], [a2, o2] = pts[k + 1];
-            for (let a = Math.floor(Math.min(a1, a2) / WCLAT); a <= Math.floor(Math.max(a1, a2) / WCLAT); a++)
-              for (let b = Math.floor(Math.min(o1, o2) / WCLON); b <= Math.floor(Math.max(o1, o2) / WCLON); b++) {
-                const key = a * 100000 + b;
-                let c = WG.grid.get(key);
-                if (!c) WG.grid.set(key, (c = []));
-                if (c[c.length - 1] !== e) c.push(e);
-              }
-          }
-        }
+        // segment grid for snapping a point to the nearest street (no temporary arrays: this runs over every edge)
+        const cell = (a1, o1, a2, o2, e) => {
+          for (let a = Math.floor(Math.min(a1, a2) / WCLAT), a9 = Math.floor(Math.max(a1, a2) / WCLAT); a <= a9; a++)
+            for (let b = Math.floor(Math.min(o1, o2) / WCLON), b9 = Math.floor(Math.max(o1, o2) / WCLON); b <= b9; b++) {
+              const key = a * 100000 + b;
+              let c = W.grid.get(key);
+              if (!c) W.grid.set(key, (c = []));
+              if (c[c.length - 1] !== e) c.push(e);
+            }
+        };
+        await loop(E, (e) => {
+          let pa = lat[g.eu[e]], po = lon[g.eu[e]];
+          for (let k = g.goff[e]; k < g.goff[e + 1]; k++) { cell(pa, po, plat[k], plon[k], e); pa = plat[k]; po = plon[k]; }
+          cell(pa, po, lat[g.ev[e]], lon[g.ev[e]], e);
+        });
+        WG = W;   // only now: the planner never sees a half-built network
         return WG;
       } catch (e) { console.warn("walk graph unavailable", e); WG = null; return null; }
     })();
@@ -1124,7 +1147,10 @@ const Engine = (() => {
   /* needTrain: only routes that ride an exo train count. Every stop then has two states (index i: no
    * train yet, i + n: a train was taken); riding a train moves you to the second, and you can only
    * finish from it. */
-  function raptor(access, egress, tau0, svcs, cancel, needTrain = false) {
+  // planning runs in slices of ~10 ms with the screen getting a turn in between, so taps never wait for it
+  let planSliceEnd = 0;
+  const planYield = async () => { if (performance.now() >= planSliceEnd) { await yieldNow(); planSliceEnd = performance.now() + 10; } };
+  async function raptor(access, egress, tau0, svcs, cancel, needTrain = false) {
     const n = stops.length, F = needTrain ? 2 : 1, N = n * F, best = new Float64Array(N).fill(Infinity);
     const arr = [new Float64Array(N).fill(Infinity)], par = [new Map()];
     let marked = new Set();
@@ -1141,7 +1167,9 @@ const Engine = (() => {
         for (const [p, pos] of stopPats[c - f * n]) { const key = p * F + f, q = Q.get(key); if (q === undefined || pos < q) Q.set(key, pos); }
       }
       const newly = new Set();
+      let nq = 0;
       for (const [key, pos0] of Q) {
+        if ((++nq & 31) === 0) await planYield();
         const p = Math.floor(key / F), f = key - p * F, bOff = f * n, aOff = (needTrain && isTrainPat(p) ? 1 : f) * n;
         const o = A.patOff[p], len = A.patOff[p + 1] - o, metro = isMetroPat(p);
         let trip = null, bPos = -1, base = 0;   // base: virtual departure offset for the metro
@@ -1160,7 +1188,7 @@ const Engine = (() => {
           let pr = r - 1;
           while (pr > 0 && !par[pr].has(i)) pr--;
           const pp = par[pr].get(i);
-          const ready = prev[i] + (pp && pp.kind === "ride" ? SAME_STOP_XFER : 0);
+          const ready = prev[i] + (pp && pp.kind === "ride" ? xferSecs(si, pp.metro, metro) : 0);
           if (metro) {
             const m = metroBoard(p, k, ready, svcs, cancel);
             // board here if it puts you on a train sooner than staying on the one you're on would have you here
@@ -1248,11 +1276,13 @@ const Engine = (() => {
         }
       }
       const boardAt = l.metro ? l.board - Math.round(l.gap / 2) : tTime(l.t, l.bPos) + l.shift;
-      deadline = boardAt - (legs[n - 1] && legs[n - 1].mode === "ride" ? SAME_STOP_XFER : 0);
+      const pv = legs[n - 1];
+      deadline = boardAt - (pv && pv.mode === "ride" ? xferSecs(A.patStops[A.patOff[l.p] + l.bPos], pv.metro, l.metro) : 0);
     }
   }
 
-  function plan(fromLat, fromLon, toLat, toLon, at) {
+  async function plan(fromLat, fromLon, toLat, toLon, at) {
+    planSliceEnd = performance.now() + 10;
     if (!GRID) buildGrid();
     const t0 = at || now(), p = parts(t0), mid0 = midnight(p.y, p.m, p.d), tau0 = t0 - mid0;
     const svcs = [[0, services(p.y, p.m, p.d)], [-86400, services(...addDays(p.y, p.m, p.d, -1))], [86400, services(...addDays(p.y, p.m, p.d, 1))]];
@@ -1261,14 +1291,18 @@ const Engine = (() => {
     // walking to the first stop and from the last one: along streets when the walking network covers both ends
     const MAX_STREET = 2000;
     const os = wsnap(fromLat, fromLon), ds = wsnap(toLat, toLon);
-    const treeO = os ? wdijkstra(os, MAX_STREET + 300, 0) : null, treeD = ds ? wdijkstra(ds, MAX_STREET + 300, 1) : null;
+    const treeO = os ? wdijkstra(os, MAX_STREET + 300, 0) : null;
+    await planYield();
+    const treeD = ds ? wdijkstra(ds, MAX_STREET + 300, 1) : null;
+    await planYield();
     const ends = (lat, lon, tree) => stopsNear(lat, lon, MAX_ACCESS).map(([i, d]) => {
       const sn = tree && stopSnap(i);
       if (!sn) return [i, walkSecs(d)];
-      const m = wcost(tree, sn);
+      const m = d < NEAR_M ? Math.min(wcost(tree, sn), d * DETOUR) : wcost(tree, sn);
       return m <= MAX_STREET ? [i, Math.round(m / WALK_MS)] : null;   // farther on foot than it looks (river, highway...)
     }).filter(Boolean);
     const access = ends(fromLat, fromLon, treeO), egress = ends(toLat, toLon, treeD);
+    await planYield();
     const opts = [];
     const seen = new Map();   // route signature -> option (the same trips found twice count once)
     const add = (res, par) => {
@@ -1290,7 +1324,7 @@ const Engine = (() => {
       const WINDOW = 75 * 60, MAX_RUNS = 12;
       let start = tau0;
       for (let run = 0; run < MAX_RUNS && start <= tau0 + WINDOW; run++) {
-        const { results, par } = raptor(access, egress, start, svcs, cancel);
+        const { results, par } = await raptor(access, egress, start, svcs, cancel);
         if (!results.length) break;
         let fastest = null;
         for (const res of results.slice().reverse()) { const a = add(res, par); if (!fastest) fastest = a; }
@@ -1301,6 +1335,7 @@ const Engine = (() => {
       }
     }
     // walking the whole way is always on the table
+    await planYield();
     if (direct < 8000) {
       const st = os && ds ? wroute(os, ds, Math.max(1500, direct * 2.5)) : null;
       const meters = Math.round(st ? st.m : direct * DETOUR), w = st ? Math.round(st.m / WALK_MS) : walkSecs(direct);
@@ -1317,10 +1352,14 @@ const Engine = (() => {
     // the two "best" routes always come first and are labelled:
     //   earliest arrival (you get there first) and shortest trip (least time between leaving and arriving).
     //   When one route is both, it is simply the fastest.
-    const earliest = keep.reduce((b, o) => (o.arrive < b.arrive || (o.arrive === b.arrive && o.duration < b.duration) ? o : b));
-    const shortest = keep.reduce((b, o) => (o.duration < b.duration || (o.duration === b.duration && o.arrive < b.arrive) ? o : b));
+    // picking the best: each bus counts 2 minutes extra (buses run late or bunch; a metro, REM or exo train
+    // keeps time), so a train that is about as fast wins over a bus
+    const busRides = (o) => o.legs.filter((l) => l.mode === "bus").length * 120;
+    const eArr = (o) => o.arrive + busRides(o), eDur = (o) => o.duration + busRides(o);
+    const earliest = keep.reduce((b, o) => (eArr(o) < eArr(b) || (eArr(o) === eArr(b) && o.duration < b.duration) ? o : b));
+    const shortest = keep.reduce((b, o) => (eDur(o) < eDur(b) || (eDur(o) === eDur(b) && o.arrive < b.arrive) ? o : b));
     // a shortest trip that saves under a minute over the earliest arrival isn't worth a separate pick
-    const sameish = shortest === earliest || earliest.duration - shortest.duration < 60;
+    const sameish = shortest === earliest || eDur(earliest) - eDur(shortest) < 60;
     earliest.best = sameish ? "fastest" : "earliest";
     if (!sameish) shortest.best = "shortest";
     // other choices: skip ones that take far longer than the shortest trip (e.g. a much later, slower train)
@@ -1333,20 +1372,38 @@ const Engine = (() => {
       if (rides.length && rides.every((l) => l.mode === "metro") && sigs.has(sig)) continue;
       sigs.add(sig); shown.push(o);
     }
-    const options = shown.slice(0, 6);
+    /* Rail (metro, REM, exo train) always gets a place when a route uses it: a competitive one (arrives within
+     * 10 min of the best and takes at most 1.5 x the shortest + 10 min) stays in its normal place among the
+     * first 6; a slower or much later one goes to the bottom of the list, labelled. */
+    const isRail = (l) => l.mode === "metro" || l.mode === "rem" || l.mode === "train";
+    const usesRail = (o) => o.legs.some(isRail);
+    const competitive = (o) => o.arrive <= earliest.arrive + 600 && o.duration <= shortest.duration * 1.5 + 600;
+    let options = shown.slice(0, 6);
+    const railBest = keep.filter(usesRail).sort((a, b) => eArr(a) - eArr(b))[0];
+    if (railBest && !options.some(usesRail)) {
+      if (competitive(railBest)) {   // in arrival order after the labelled picks, in place of the last other choice
+        const nb = sameish ? 1 : 2;
+        if (options.length >= 6) options.splice(options.findLastIndex((o, i) => i >= nb && !o.walkOnly), 1);
+        const at = options.findIndex((o, i) => i >= nb && o.arrive > railBest.arrive);
+        options.splice(at < 0 ? options.length : at, 0, railBest);
+      } else if (railBest.duration <= shortest.duration * 2 + 20 * 60) {
+        railBest.train = railBest.legs.find(isRail).mode; options.push(railBest);
+      }
+    }
     // last in the list: the next route that takes an exo train, when none of the above does
     // (only when it is a real alternative: at most 1.5 x the shortest trip + 15 min, not a detour to ride a train)
     const usesTrain = (o) => o.legs.some((l) => l.mode === "train");
-    if (access.length && egress.length && !options.some(usesTrain)) {
-      const { results, par } = raptor(access, egress, tau0, svcs, cancel, true);
+    if (access.length && egress.length && !options.some(usesTrain) && !options.some((o) => o.train)) {
+      const { results, par } = await raptor(access, egress, tau0, svcs, cancel, true);
       const res = results[results.length - 1];
       const a = res && add(res, par);
       if (a && a.o && usesTrain(a.o) && a.o.duration <= shortest.duration * 1.5 + 15 * 60 && !options.includes(a.o)) {
-        a.o.train = true; options.push(a.o);
+        a.o.train = "train"; options.push(a.o);
       }
     }
     // the walks of the routes shown: follow the streets on the map, with their real length
     if (WG) for (const o of options) {
+      await planYield();
       for (const l of o.legs) {
         if (l.mode !== "walk" || l.path || !l.si) continue;
         const [fi, ti] = l.si;
@@ -1354,7 +1411,9 @@ const Engine = (() => {
         if (fi < 0 && treeO && stopSnap(ti)) r = { m: wcost(treeO, stopSnap(ti)), path: wpath(treeO, stopSnap(ti)) };
         else if (ti < 0 && treeD && stopSnap(fi)) r = { m: wcost(treeD, stopSnap(fi)), path: wpath(treeD, stopSnap(fi)).reverse() };
         else if (fi >= 0 && ti >= 0) r = wroute(stopSnap(fi), stopSnap(ti), 1500);
-        if (r && r.m < Infinity) { l.path = r.path.map(([a, b]) => [+a.toFixed(6), +b.toFixed(6)]); l.meters = Math.round(r.m); }
+        if (r && r.m < Infinity && (fi >= 0 && ti >= 0 || r.m <= l.secs * WALK_MS + 30)) {   // (else: a short cut through a building, drawn straight)
+          l.path = r.path.map(([a, b]) => [+a.toFixed(6), +b.toFixed(6)]); l.meters = Math.round(r.m);
+        }
       }
       o.walk_m = o.legs.filter((x) => x.mode === "walk").reduce((t, x) => t + x.meters, 0);
     }
@@ -1472,7 +1531,12 @@ const Engine = (() => {
         return route(seg[1]);
       case "trip": return trip(seg[1]);
       case "vehicles": return vehicles(q.get("route"));
-      case "plan": await loadWalk(); return plan(+q.get("flat"), +q.get("flon"), +q.get("tlat"), +q.get("tlon"), +(q.get("at") || 0) || null);
+      case "plan": {   // one at a time: plans share the walking network's work buffers
+        await loadWalk();
+        const run = planQueue.then(() => plan(+q.get("flat"), +q.get("flon"), +q.get("tlat"), +q.get("tlon"), +(q.get("at") || 0) || null));
+        planQueue = run.catch(() => {});
+        return run;
+      }
     }
     throw new Error("404 " + path);
   }

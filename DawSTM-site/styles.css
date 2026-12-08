@@ -840,3 +840,10 @@ html:not(.dark) .pl i { color: var(--black); }
 .maplibregl-popup.vt .maplibregl-popup-tip { border-top-color: var(--card); border-bottom-color: var(--card); }
 .maplibregl-canvas { outline: none; }
 .no-map-msg { display: grid; place-items: center; height: 100%; padding: 24px; text-align: center; color: var(--ink-3); font-size: 14px; }
+
+/* v17: back is an arrow at the left of the search bar (in place of the magnifier) */
+#float #back { order: -1; margin: 0 6px 0 -4px; }
+#float.has-back .mag { display: none; }
+body.searching #float .mag { display: block; }
+/* snappier screens: items arrive within ~0.3 s instead of up to 0.8 s */
+.enter > *, .enter .ls, .enter .up-list > *, .enter .lc-dir { animation-duration: .24s; animation-delay: calc(min(var(--i, 0), 8) * 12ms); }

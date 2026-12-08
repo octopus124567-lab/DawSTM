@@ -504,24 +504,29 @@ function wirePinnedRows(box, pins) {
 const minsLabel = (eta) => (minsTo(eta) >= 60 ? clock(eta) : `${Math.max(0, minsTo(eta))}`);
 
 /* ---------------------------------------------------------------- navigation + motion */
+/* Back: the arrow in the search bar, and your phone's own back button or gesture (each screen you open is a
+ * step in the browser history), both go to the previous screen; while searching they close the search. */
 function go(view) {
   if (state.sheet === "low") setSheet("half");   // bring the list back up to show what you tapped
   if (state.view) state.stack.push(state.view);
   state.view = view;
+  if (!state.searching) history.pushState({ pa: state.stack.length }, "");
   closeSearch(false);
   render({ first: true, dir: "fwd" });
 }
+function stepBack() {
+  if (state.searching) return closeSearch();
+  if (!state.stack.length) return;
+  state.view = state.stack.pop();
+  render({ first: true, dir: "back" });
+}
+addEventListener("popstate", stepBack);
 function goHome() {
   state.stack = [];
   state.view = { type: "home" };
   render({ first: true, dir: "back" });
 }
-$("#back").onclick = () => {
-  if (!state.stack.length) return;
-  state.view = state.stack.pop();
-  closeSearch(false);
-  render({ first: true, dir: "back" });
-};
+$("#back").onclick = () => (history.state && history.state.pa ? history.back() : stepBack());
 
 /* ---------------------------------------------------------------- phone: slide the list down for more map
  * Drag the handle (or pull down on the list when it's scrolled to the top) to lower the list so only
@@ -1255,9 +1260,9 @@ function renderPlanResults(v) {
     const r1 = o.legs.find((l) => l.mode !== "walk");
     const BEST = { fastest: tr("Fastest", "Le plus rapide"), earliest: tr("Earliest arrival", "Arrivée la plus tôt"), shortest: tr("Shortest trip", "Trajet le plus court") };
     const tag = (o.best ? `<span class="tag ok">${BEST[o.best]}</span>` : "") + (o.walkOnly ? `<span class="tag sched">${tr("Walk only", "À pied")}</span>` : "")
-      + (o.train ? `<span class="tag train">${tr("Next train", "Prochain train")}</span>` : "");
+      + (o.train ? `<span class="tag train">${o.train === "metro" ? tr("Slower by metro", "Plus long en métro") : o.train === "rem" ? tr("Slower by REM", "Plus long en REM") : tr("Next train", "Prochain train")}</span>` : "");
     const live = r1 && r1.live ? `<span class="src live">${RT_ICON}${tr("Live", "Direct")}</span>` : "";
-    const head = o.train ? `<div class="list-title opt-train-title">${tr("By train", "En train")}</div>` : "";
+    const head = o.train ? `<div class="list-title opt-train-title">${o.train === "metro" ? tr("By metro", "En métro") : o.train === "rem" ? tr("By REM", "En REM") : tr("By train", "En train")}</div>` : "";
     return head + `<div class="opt press" data-o="${i}">
       <div class="opt-top"><span class="opt-dur">${durText(o.duration)}</span><span class="opt-times">${clock(o.leave)} – ${clock(o.arrive)}</span>${tag}</div>
       <div class="opt-legs">${legChips(o)}</div>
@@ -1332,9 +1337,10 @@ function planDetail(v, first) {
 let searchTimer, allRoutes = null;
 const q = $("#q");
 function openSearch() {
-  Engine.prepareWalk();   // start loading the walking network now, so directions are ready sooner
+  Engine.prepareWalk();   // start loading the walking network now (in the background), so directions are ready sooner
   if (state.searching) return;
   state.searching = true;
+  history.pushState({ pa: state.stack.length + 1, search: true }, "");   // the phone's back button closes the search
   document.body.classList.add("searching");
   showSearch(q.value.trim());
 }
@@ -1414,12 +1420,12 @@ q.addEventListener("keydown", (e) => {   // Enter: first place found, else the f
   if (first) first.click();
 });
 q.addEventListener("input", () => {
-  if (!state.searching) { state.searching = true; document.body.classList.add("searching"); }
+  if (!state.searching) openSearch();
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => showSearch(q.value.trim()), 160);
 });
 q.addEventListener("keydown", (e) => { if (e.key === "Escape") closeSearch(); });
-$("#cancel").onclick = () => closeSearch();
+$("#cancel").onclick = () => (history.state && history.state.search ? history.back() : closeSearch());
 
 /* ---------------------------------------------------------------- vehicles on the map */
 async function loadVehicles() {
