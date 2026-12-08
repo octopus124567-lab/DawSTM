@@ -130,7 +130,7 @@ let map = null;
     fadeDuration: 0, maxTileCacheSize: 200, cancelPendingTileRequestsWhileZooming: true });
   map.touchZoomRotate.disableRotation();
   map.keyboard.disableRotation();
-  map.addControl(new maplibregl.AttributionControl({ compact: PHONE.matches, customAttribution: DATA_CREDIT }), "bottom-right");   // the map style adds its own OpenFreeMap / OpenStreetMap credits
+  map.addControl(new maplibregl.AttributionControl({ compact: PHONE.matches, customAttribution: DATA_CREDIT }), "bottom-left");   // the map style adds its own OpenFreeMap / OpenStreetMap credits
   map.on("style.load", installLayers);
   // the map area changes size on desktop when the window does; on the phone it never does
   if (window.ResizeObserver) {

@@ -290,8 +290,8 @@ button.ghost { border: 1px solid var(--line); background: #fff; border-radius: 1
 :root { --bg: #ffffff; --hair: #eceef1; --float-h: 50px; }
 html, body { background: #fff; }
 #map { background: #f2f3f0; font: inherit; }
-.maplibregl-ctrl-attrib { font-size: 9px !important; background: rgba(255,255,255,.6) !important; color: #8a919b !important;
-  border-radius: 6px 0 0 0; padding: 0 6px !important; }
+.maplibregl-ctrl-attrib { font-size: 9px; background: rgba(255,255,255,.6) !important; color: #8a919b !important;
+  border-radius: 6px 0 0 0; padding: 0 6px; }
 .maplibregl-ctrl-attrib a { color: #8a919b !important; }
 
 /* floating search: sits above the map and the list, not inside either */
@@ -389,7 +389,7 @@ body.searching #float { box-shadow: 0 1px 2px rgba(11,42,74,.06), 0 4px 14px rgb
   #sheet { border-radius: 20px 20px 0 0; margin-top: -18px; box-shadow: 0 -6px 24px rgba(11,42,74,.10); }
   #sheet::before { content: ""; display: block; width: 36px; height: 4px; border-radius: 2px; background: #dfe2e6; margin: 8px auto 0; flex-shrink: 0; }
   .fab { top: calc(46dvh - 74px); right: 14px; }
-  .maplibregl-ctrl-bottom-right { bottom: 18px; }
+  .maplibregl-ctrl-bottom-left { bottom: 18px; }
   body.searching #app { grid-template-rows: 0 1fr; }
   body.searching #sheet { margin-top: 0; border-radius: 0; box-shadow: none; }
   body.searching #sheet::before { display: none; }
@@ -684,8 +684,8 @@ html.dark .fab { background: var(--black); box-shadow: 0 0 0 1px var(--line), 0 
   #sheet { position: absolute; left: 0; right: 0; bottom: 0; margin-top: 0;
     top: calc(var(--map-h, 46dvh) - 18px); transition: top .35s var(--ease); }
   body.searching #sheet { top: 0; }
-  .maplibregl-ctrl-bottom-right { bottom: calc(100dvh - var(--map-h, 46dvh) + 20px); transition: bottom .35s var(--ease); }
-  #app.dragging #sheet, #app.dragging .maplibregl-ctrl-bottom-right { transition: none !important; }
+  .maplibregl-ctrl-bottom-left { bottom: calc(100dvh - var(--map-h, 46dvh) + 20px); transition: bottom .35s var(--ease); }
+  #app.dragging #sheet, #app.dragging .maplibregl-ctrl-bottom-left { transition: none !important; }
 }
 
 /* ================================================================ v11: metro frequency, legal link */
@@ -833,7 +833,7 @@ html:not(.dark) .pl i { color: var(--black); }
 .sr-go { margin-left: auto; color: var(--orange); flex: none; display: grid; place-items: center; opacity: .85; }
 
 /* v16: one MapLibre map */
-#map .maplibregl-ctrl-attrib { font-size: 9px; padding: 1px 6px; border-radius: 6px 0 0 0; }
+#map .maplibregl-ctrl-attrib { font-size: 9px; padding: 1px 6px; border-radius: 0 6px 0 0; }
 #map .maplibregl-ctrl-attrib-inner { line-height: 1.5; }
 .maplibregl-popup.vt { pointer-events: none; }
 .maplibregl-popup.vt .maplibregl-popup-content { box-shadow: 0 2px 10px rgba(5,5,23,.18); line-height: 1.35; }
@@ -841,9 +841,12 @@ html:not(.dark) .pl i { color: var(--black); }
 .maplibregl-canvas { outline: none; }
 .no-map-msg { display: grid; place-items: center; height: 100%; padding: 24px; text-align: center; color: var(--ink-3); font-size: 14px; }
 
-/* v17: back is an arrow at the left of the search bar (in place of the magnifier) */
-#float #back { order: -1; margin: 0 6px 0 -4px; }
-#float.has-back .mag { display: none; }
-body.searching #float .mag { display: block; }
 /* snappier screens: items arrive within ~0.3 s instead of up to 0.8 s */
 .enter > *, .enter .ls, .enter .up-list > *, .enter .lc-dir { animation-duration: .24s; animation-delay: calc(min(var(--i, 0), 8) * 12ms); }
+/* v18: map credits / legal at the bottom left, clear of the location button; opened, they stay on screen */
+#map .maplibregl-ctrl-bottom-left .maplibregl-ctrl { margin: 0 0 6px 8px; }
+#map .maplibregl-ctrl-attrib { max-width: calc(100vw - 90px); box-sizing: border-box; }
+#map .maplibregl-ctrl-attrib.maplibregl-compact { border-radius: 12px; }
+#map .maplibregl-ctrl-attrib.maplibregl-compact-show { padding: 4px 8px 4px 30px; font-size: 11px; line-height: 1.45; }
+#map .maplibregl-ctrl-attrib.maplibregl-compact-show .maplibregl-ctrl-attrib-inner { line-height: 1.45; }
+@media (min-width: 761px) { #map .maplibregl-ctrl-attrib { max-width: min(640px, calc(100vw - 520px)); } }
