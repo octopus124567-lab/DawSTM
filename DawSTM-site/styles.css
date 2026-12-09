@@ -860,3 +860,19 @@ html:not(.dark) .pl i { color: var(--black); }
   padding: 6px 10px; border-radius: 999px; background: var(--sky); }
 .plan-sum[aria-expanded="true"] .ps-btn svg { transform: rotate(180deg); }
 .plan-edit[hidden] { display: none; }
+/* v20: first-launch tour: everything dark except one feature, with a small explaining box */
+#tour { position: fixed; inset: 0; z-index: 3000; animation: fade .25s; }
+#tour.out { opacity: 0; transition: opacity .25s; }
+.tour-dim { position: fixed; inset: 0; background: rgba(5,5,23,.8); }
+.tour-hole { position: fixed; pointer-events: none; }
+.tour-hole::after { content: ""; position: absolute; inset: -3px; border-radius: inherit; border: 2px solid var(--orange); }
+.tour-tip { position: fixed; background: var(--card); color: var(--ink); border-radius: 16px; padding: 14px 16px 16px;
+  box-shadow: 0 10px 30px rgba(0,0,0,.35); transition: top .35s var(--ease), left .35s var(--ease); }
+.tour-tip h3 { margin: 2px 34px 6px 0; font-size: 17px; line-height: 1.25; }
+.tour-tip p { margin: 0; font-size: 14px; line-height: 1.45; color: var(--ink-2, var(--ink)); }
+.tour-step { font-size: 12px; font-weight: 650; color: var(--orange); letter-spacing: .02em; }
+.tour-x { position: absolute; top: 8px; right: 8px; width: 32px; height: 32px; border-radius: 50%; border: 0;
+  background: var(--bg); color: var(--ink); font-size: 15px; line-height: 1; display: grid; place-items: center; }
+.tour-act { margin-top: 12px; width: 100%; border: 0; border-radius: 12px; padding: 11px 14px; font: inherit; font-weight: 650;
+  background: var(--orange); color: #fff; }
+html.dark .tour-act { color: var(--black); }

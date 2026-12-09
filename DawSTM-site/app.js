@@ -1629,8 +1629,10 @@ $("#status").onclick = () => {
       "Prochain Arrêt est une appli non officielle, sans lien avec la STM, exo ou le REM, ni approuvée par eux.")}
     ${tr("Data:", "Données :")} Société de transport de Montréal, exo, REM (CC BY 4.0). <a href="legal.html">${tr("Notice, terms, STM data &amp; privacy", "Avis, conditions, données de la STM et confidentialité")}</a></p>
     ${langSwitch()}
+    <p><button id="re-tour" class="ghost press">${tr("Show the tour again", "Revoir la visite guidée")}</button></p>
     <p><button id="chg-key" class="ghost press">${s.live_source === "key" ? tr("Change API key", "Changer la clé API") : tr("Use my own STM key (optional)", "Utiliser ma propre clé de la STM (facultatif)")}</button></p>`;
   $("#chg-key").onclick = () => keyDialog();
+  $("#re-tour").onclick = () => { $("#about").close(); if (state.view?.type !== "home") goHome(); setTimeout(() => tour(true), 500); };
   wireLang($("#about"));
   $("#about").showModal();
 };
@@ -1696,6 +1698,72 @@ function welcome() {
   });
 }
 
+/* ---------------------------------------------------------------- first-launch tour
+ * The screen darkens except one feature at a time, with a small box explaining it; its ✕ moves on to the next.
+ * Shown once (paTour); "Show the tour again" in the status panel replays it. */
+function tour(force = false) {
+  if (!force && localStorage.getItem("paTour") === "1") return;
+  if (state.view?.type !== "home" || state.searching || $("#tour")) return;
+  const locOn = state.gpsState === "ok" || state.gpsState === "pending";
+  const steps = [
+    { el: $("#locate"), round: true,
+      title: locOn ? tr("Your location", "Votre position") : tr("Turn on your location (recommended)", "Activez votre position (recommandé)"),
+      text: locOn
+        ? tr("Location is on, so you see the lines and departures near you. Tap this button to bring the map back to where you are.",
+          "La localisation est activée : vous voyez les lignes et les départs près de vous. Touchez ce bouton pour recentrer la carte sur vous.")
+        : tr("The app works best with your location: it shows the lines and departures near you and plans trips from where you are. It stays on this phone and is never sent anywhere. Tap here, then choose Allow.",
+          "L'appli fonctionne mieux avec votre position : elle affiche les lignes et départs près de vous et planifie vos trajets à partir d'où vous êtes. Elle reste sur ce téléphone et n'est jamais envoyée. Touchez ici, puis choisissez Autoriser."),
+      action: locOn ? null : { label: tr("Turn on location", "Activer la localisation"), run: () => enableLocation() } },
+    { el: $("#places"),
+      title: tr("Home, school and work", "Maison, école et travail"),
+      text: tr("The first time you tap one of these buttons, type its address. After that, one tap shows the routes there from where you are. Hold a button to change or remove its address.",
+        "La première fois que vous touchez un de ces boutons, entrez son adresse. Ensuite, un seul toucher affiche les trajets pour y aller d'où vous êtes. Maintenez un bouton pour modifier ou supprimer son adresse.") },
+  ].filter((st) => st.el && st.el.getBoundingClientRect().width > 0);
+  if (!steps.length) return;
+  const ov = document.createElement("div");
+  ov.id = "tour"; ov.setAttribute("role", "dialog"); ov.setAttribute("aria-modal", "true"); ov.setAttribute("aria-labelledby", "tour-title");
+  // a dark layer with the feature's shape cut out of it (clip-path, even-odd), plus an outline ring
+  ov.innerHTML = `<div class="tour-dim"></div><div class="tour-hole"></div><div class="tour-tip"></div>`;
+  document.body.appendChild(ov);
+  const hole = ov.querySelector(".tour-hole"), tip = ov.querySelector(".tour-tip"), dim = ov.querySelector(".tour-dim");
+  let i = 0;
+  const place = () => {
+    const st = steps[i], r = st.el.getBoundingClientRect(), pad = 6;
+    const x = r.left - pad, y = r.top - pad, w0 = r.width + pad * 2, h0 = r.height + pad * 2, rad = st.round ? w0 / 2 : Math.min(h0 / 2, 999);
+    Object.assign(hole.style, { left: `${x}px`, top: `${y}px`, width: `${w0}px`, height: `${h0}px`, borderRadius: `${rad}px` });
+    const W = innerWidth, H = innerHeight, rr = Math.min(rad, w0 / 2, h0 / 2);
+    dim.style.clipPath = `path(evenodd, "M0 0H${W}V${H}H0Z M${x + rr} ${y}H${x + w0 - rr}A${rr} ${rr} 0 0 1 ${x + w0} ${y + rr}V${y + h0 - rr}A${rr} ${rr} 0 0 1 ${x + w0 - rr} ${y + h0}H${x + rr}A${rr} ${rr} 0 0 1 ${x} ${y + h0 - rr}V${y + rr}A${rr} ${rr} 0 0 1 ${x + rr} ${y}Z")`;
+    // the box goes below the feature if it fits, else above; horizontally under it, kept on screen
+    const w = Math.min(320, innerWidth - 24), h = tip.offsetHeight;
+    const below = r.bottom + pad + 12 + h < innerHeight - 8;
+    tip.style.width = `${w}px`;
+    tip.style.left = `${Math.max(12, Math.min(innerWidth - w - 12, r.left + r.width / 2 - w / 2))}px`;
+    tip.style.top = `${below ? r.bottom + pad + 12 : Math.max(8, r.top - pad - 12 - h)}px`;
+    tip.classList.toggle("above", !below);
+  };
+  const next = () => { i++; if (i >= steps.length) return end(); show(); };
+  const end = () => {
+    localStorage.setItem("paTour", "1");
+    removeEventListener("resize", place); removeEventListener("keydown", key);
+    ov.classList.add("out"); setTimeout(() => ov.remove(), 250);
+  };
+  const key = (e) => { if (e.key === "Escape") end(); };
+  const show = () => {
+    const st = steps[i];
+    tip.innerHTML = `<button class="tour-x press" aria-label="${i < steps.length - 1 ? tr("Next", "Suivant") : tr("Close", "Fermer")}">✕</button>
+      <div class="tour-step">${i + 1} / ${steps.length}</div>
+      <h3 id="tour-title">${st.title}</h3><p>${st.text}</p>
+      ${st.action ? `<button class="tour-act press">${st.action.label}</button>` : ""}`;
+    tip.querySelector(".tour-x").onclick = next;
+    const act = tip.querySelector(".tour-act");
+    if (act) act.onclick = () => { st.action.run(); next(); };
+    place();
+    tip.querySelector(".tour-x").focus();
+  };
+  addEventListener("resize", place); addEventListener("keydown", key);
+  show();
+}
+
 /* ---------------------------------------------------------------- boot */
 (async () => {
   panel.innerHTML = `<div class="finding"><div class="radar"></div>${tr("Loading timetable…", "Chargement de l'horaire…")}</div>`;
@@ -1711,6 +1779,7 @@ function welcome() {
   drawNetwork().catch(console.warn);
   initLocation();
   render({ first: true });
+  setTimeout(() => tour(), 900);   // after the first screen has settled
   loadVehicles(); loadStatus();
   if (!Engine.liveSource()) keyDialog();   // only if there's no shared feed configured
   // the live feed updates every 20 s; nothing runs while the app is in the background
