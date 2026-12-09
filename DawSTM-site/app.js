@@ -325,13 +325,17 @@ function visPad() {
 function flyVis(ll, z, opts = {}) {
   if (!map) return;
   const [t, b] = visPad();
-  map.flyTo({ center: lngLat(ll), zoom: GLZ(z), padding: { top: t, bottom: b, left: 0, right: 0 }, duration: (opts.duration ?? 0.8) * 1000, essential: true });
+  // offset, not padding: MapLibre keeps a camera's padding and adds it to the next one, which made the
+  // "whole route" zoom fail silently (the route could never fit in what was left)
+  map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 });
+  map.flyTo({ center: lngLat(ll), zoom: GLZ(z), offset: [0, (t - b) / 2], duration: (opts.duration ?? 0.8) * 1000, essential: true });
 }
 function flyBoundsVis(pts, { padding = [30, 30], duration = 0.8, maxZoom = 18 } = {}) {
   if (!map || !pts.length) return;
   let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
   for (const [la, lo] of pts) { if (lo < w) w = lo; if (lo > e) e = lo; if (la < s) s = la; if (la > n) n = la; }
   const [t, b] = visPad();
+  map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 });
   map.fitBounds([[w, s], [e, n]], { padding: { top: padding[1] + t, bottom: padding[1] + b, left: padding[0], right: padding[0] },
     maxZoom: GLZ(maxZoom), duration: duration * 1000, essential: true });
 }
