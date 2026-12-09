@@ -132,6 +132,8 @@ let map = null;
   map.keyboard.disableRotation();
   map.addControl(new maplibregl.AttributionControl({ compact: PHONE.matches, customAttribution: DATA_CREDIT }), "bottom-left");   // the map style adds its own OpenFreeMap / OpenStreetMap credits
   map.on("style.load", installLayers);
+  // phone: the credits start folded into the (i) button, so they never cover the route you're looking at
+  if (PHONE.matches) map.once("load", () => { const a = $(".maplibregl-ctrl-attrib"); if (a) a.classList.remove("maplibregl-compact-show"); });
   // the map area changes size on desktop when the window does; on the phone it never does
   if (window.ResizeObserver) {
     let rq = 0;
@@ -318,7 +320,7 @@ async function drawNetwork() {
 function visPad() {
   if (!PHONE.matches || state.searching) return [0, 0];
   const mapH = state.sheet === "low" ? innerHeight - SHEET_PEEK : innerHeight * 0.46;
-  return [64, innerHeight - mapH + 18];
+  return [64, innerHeight - mapH + 40];   // (+ the row with the credits and location buttons)
 }
 function flyVis(ll, z, opts = {}) {
   if (!map) return;
@@ -804,9 +806,9 @@ async function viewRoute(v, first) {
     if (S) selPt([S.lat, S.lon], { r: 8, c: color, sw: 4, f: Theme.c.paper, name: S.name });   // drawn last: on top
     selFlush();
     if (draw.length) selDrawIn(...draw);
-    const pts = main ? after.slice() : D.shape.slice();
+    const pts = D.shape.slice();   // the whole line, end to end
     if (state.gps && S && distM(state.gps, [S.lat, S.lon]) < 1500) pts.push(state.gps);
-    flyBoundsVis(pts, { padding: [36, 36], duration: redrawOnly ? 0.6 : 0.9, maxZoom: 16 });
+    if (!redrawOnly) flyBoundsVis(pts, { padding: [36, 36], duration: 0.9, maxZoom: 16 });   // (a new stop or direction: the line is already in view)
     renderVehicles();
   }
 
@@ -1043,7 +1045,13 @@ async function viewPlan(v, first) {
   Engine.prepareWalk();
   if (v.setPlace) return viewSetPlace(v);
   const atVal = v.at ? new Date(v.at * 1000).toLocaleTimeString("en-CA", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: TZ }) : "";
-  panel.innerHTML = `<div class="list-title">${tr("Directions", "Itinéraire")}</div>
+  // with a destination, the routes come first: start, destination and time fold into one line with an Edit button
+  const folded = !!v.to && !v.editOpen;
+  panel.innerHTML = `<button id="plan-sum" class="plan-sum press" aria-expanded="${!folded}">
+      <span class="ps-text"><span class="ps-route"></span><span class="ps-when"></span></span>
+      <span class="ps-btn">${tr("Edit", "Modifier")}<svg viewBox="0 0 24 24" width="14" height="14"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+    </button>
+    <div id="plan-edit" class="plan-edit"${folded ? " hidden" : ""}>
     <div class="plan-fields">
       <div class="pf"><span class="pf-dot from"></span>
         <input id="pf-from" data-end="from" autocomplete="off" spellcheck="false" enterkeyhint="search"
@@ -1059,10 +1067,17 @@ async function viewPlan(v, first) {
         `<option value="${d}"${(v.day || 0) === d ? " selected" : ""}>${d === 0 ? tr("Today", "Aujourd'hui") : d === 1 ? tr("Tomorrow", "Demain") : dayLabel(Date.now() / 1000 + d * 86400)}</option>`).join("")}</select></label>
       <label class="press ${v.at ? "on" : ""}">${tr("Leave at", "Partir à")} <input id="pw-time" type="time" value="${atVal}"></label>
     </div>
+    </div>
     <div id="plan-sugg" class="plan-sugg"></div>
     <div id="plan-res"></div>`;
   const fIn = $("#pf-from"), tIn = $("#pf-to");
   fIn.value = endLabel(v.from); tIn.value = v.to ? endLabel(v.to) : v.toQuery || "";
+  planSummary(v);
+  $("#plan-sum").onclick = () => {
+    const ed = $("#plan-edit"), open = ed.hidden;
+    ed.hidden = !open; v.editOpen = open;
+    $("#plan-sum").setAttribute("aria-expanded", String(open));
+  };
   for (const inp of [fIn, tIn]) wirePlanInput(v, inp);
   $("#pf-swap").onclick = () => {
     [v.from, v.to] = [v.to || null, v.from || null];
@@ -1085,6 +1100,13 @@ async function viewPlan(v, first) {
       "Entrez une adresse, un lieu ou un arrêt. Les trajets combinent la marche, le bus, le métro, le REM et les trains d'exo."));
     if (v.toQuery) suggest(v, tIn, v.toQuery); else setTimeout(() => tIn.focus(), 350);
   }
+}
+// the folded line: "Dawson → Home" and "Leave now" / "Tomorrow · 15:00"
+function planSummary(v) {
+  const r = $(".ps-route"), w = $(".ps-when");
+  if (!r) return;
+  r.textContent = `${endLabel(v.from) || tr("Starting point", "Départ")} → ${v.to ? endLabel(v.to) : "…"}`;
+  w.textContent = v.at ? `${(v.day || 0) ? dayLabel(v.at) : tr("Today", "Aujourd'hui")} · ${tr("leave at", "départ à")} ${clock(v.at)}` : tr("Leave now", "Partir maintenant");
 }
 const markWhen = (at) => {
   $("#pw-now").classList.toggle("on", !at); $("#pw-time").parentElement.classList.toggle("on", at);
@@ -1236,6 +1258,7 @@ async function computePlan(v) {
     const res = await api(`/api/plan?flat=${from.lat}&flon=${from.lon}&tlat=${to.lat}&tlon=${to.lon}${v.at ? `&at=${v.at}` : ""}`);
     if (state.view !== v) return;
     v.res = res; v.resAt = Date.now(); v.ends = { from, to };
+    planSummary(v);
     renderPlanResults(v);
     drawPlan(res.options[0], v);
   } catch (e) {

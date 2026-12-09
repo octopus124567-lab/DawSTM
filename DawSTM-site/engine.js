@@ -1383,22 +1383,45 @@ const Engine = (() => {
     if (railBest && !options.some(usesRail)) {
       if (competitive(railBest)) {   // in arrival order after the labelled picks, in place of the last other choice
         const nb = sameish ? 1 : 2;
-        if (options.length >= 6) options.splice(options.findLastIndex((o, i) => i >= nb && !o.walkOnly), 1);
+        const drop = options.length >= 6 ? options.findLastIndex((o, i) => i >= nb && !o.walkOnly) : -1;
+        if (drop >= 0) options.splice(drop, 1);
         const at = options.findIndex((o, i) => i >= nb && o.arrive > railBest.arrive);
         options.splice(at < 0 ? options.length : at, 0, railBest);
       } else if (railBest.duration <= shortest.duration * 2 + 20 * 60) {
         railBest.train = railBest.legs.find(isRail).mode; options.push(railBest);
       }
     }
-    // last in the list: the next route that takes an exo train, when none of the above does
-    // (only when it is a real alternative: at most 1.5 x the shortest trip + 15 min, not a detour to ride a train)
+    /* exo trains: when none of the routes above takes one, look at the next two trains you could catch and pick
+     * the quickest train route (each change counts 4 min, so a direct train beats a detour with two buses).
+     * Competitive (see above) → in its normal place; otherwise at the bottom, labelled, if it takes at most
+     * 1.5 x the shortest trip + 15 min. */
     const usesTrain = (o) => o.legs.some((l) => l.mode === "train");
     if (access.length && egress.length && !options.some(usesTrain) && !options.some((o) => o.train)) {
-      const { results, par } = await raptor(access, egress, tau0, svcs, cancel, true);
-      const res = results[results.length - 1];
-      const a = res && add(res, par);
-      if (a && a.o && usesTrain(a.o) && a.o.duration <= shortest.duration * 1.5 + 15 * 60 && !options.includes(a.o)) {
-        a.o.train = "train"; options.push(a.o);
+      const cands = keep.filter(usesTrain);
+      let start = tau0;
+      for (let run = 0; run < 2 && start <= tau0 + 3600; run++) {
+        const { results, par } = await raptor(access, egress, start, svcs, cancel, true);
+        let next = Infinity;
+        for (const res of results) {
+          const a = add(res, par);
+          if (a.o && usesTrain(a.o)) {
+            cands.push(a.o);
+            next = Math.min(next, a.o.leave - mid0 + 60);   // next search: leaving just after this one
+          }
+        }
+        if (next === Infinity) break;
+        start = Math.max(start + 300, next);
+      }
+      const score = (o) => eDur(o) + 240 * o.transfers;
+      const tb = cands.filter((o) => o.duration <= shortest.duration * 1.5 + 15 * 60).sort((x, y) => score(x) - score(y))[0];
+      if (tb && !options.includes(tb)) {
+        if (competitive(tb)) {
+          const nb = sameish ? 1 : 2;
+          const drop = options.length >= 6 ? options.findLastIndex((o, i) => i >= nb && !o.walkOnly && !usesRail(o)) : -1;
+          if (drop >= 0) options.splice(drop, 1);
+          const at = options.findIndex((o, i) => i >= nb && o.arrive > tb.arrive);
+          options.splice(at < 0 ? options.length : at, 0, tb);
+        } else { tb.train = "train"; options.push(tb); }
       }
     }
     // the walks of the routes shown: follow the streets on the map, with their real length

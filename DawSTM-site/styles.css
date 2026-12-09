@@ -850,3 +850,13 @@ html:not(.dark) .pl i { color: var(--black); }
 #map .maplibregl-ctrl-attrib.maplibregl-compact-show { padding: 4px 8px 4px 30px; font-size: 11px; line-height: 1.45; }
 #map .maplibregl-ctrl-attrib.maplibregl-compact-show .maplibregl-ctrl-attrib-inner { line-height: 1.45; }
 @media (min-width: 761px) { #map .maplibregl-ctrl-attrib { max-width: min(640px, calc(100vw - 520px)); } }
+/* v19: directions: one folded line (start → destination, time) with an Edit button; routes right below */
+.plan-sum { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; margin: 2px 0 10px; padding: 10px 12px;
+  border: 1.5px solid var(--line); border-radius: 14px; background: var(--card); color: var(--ink); font: inherit; }
+.ps-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.ps-route { font-weight: 650; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ps-when { font-size: 13px; color: var(--ink-3); }
+.ps-btn { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; font-size: 13px; font-weight: 650; color: var(--orange);
+  padding: 6px 10px; border-radius: 999px; background: var(--sky); }
+.plan-sum[aria-expanded="true"] .ps-btn svg { transform: rotate(180deg); }
+.plan-edit[hidden] { display: none; }
