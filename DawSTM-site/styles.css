@@ -876,3 +876,9 @@ html:not(.dark) .pl i { color: var(--black); }
 .tour-act { margin-top: 12px; width: 100%; border: 0; border-radius: 12px; padding: 11px 14px; font: inherit; font-weight: 650;
   background: var(--orange); color: #fff; }
 html.dark .tour-act { color: var(--black); }
+/* v21: countdown ring to the next live update, shown only while live */
+.status .tick-ring { width: 13px; height: 13px; display: none; transform: rotate(-90deg); margin-right: -3px; }
+.status.live .tick-ring { display: block; }
+.tick-ring circle { fill: none; stroke: var(--line); stroke-width: 2; }
+.tick-ring .tr-fill { stroke: var(--orange); stroke-linecap: round; stroke-dasharray: 100; stroke-dashoffset: 100; }
+@keyframes tick-fill { to { stroke-dashoffset: 0; } }

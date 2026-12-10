@@ -1532,6 +1532,17 @@ async function loadStatus() {
       s.realtime_error ? (navigator.onLine ? tr("Feed error", "Erreur du flux") : tr("Offline", "Hors ligne")) : tr("Connecting…", "Connexion…");
   } catch { el.className = "status press err"; el.querySelector("span").textContent = tr("Offline", "Hors ligne"); }
 }
+/* the little ring by the status label fills up until the next live update. A CSS animation does the
+ * drawing (no timers or per-frame work); it is restarted at each update, offset by the time already gone. */
+function tickRing() {
+  const ring = $("#status .tick-ring"), { at, every } = Engine.nextPoll ? Engine.nextPoll() : {};
+  if (!ring || !at) return;
+  const left = Math.max(0, Math.min(every, at - Date.now()));
+  const fill = ring.querySelector(".tr-fill");
+  fill.style.animation = "none";
+  void fill.getBoundingClientRect();   // restart it
+  fill.style.animation = `tick-fill ${every}ms linear ${left - every}ms forwards`;
+}
 function keyDialog() {
   $("#about").innerHTML = CLOSE_BTN + `<h3>${tr("STM API key", "Clé API de la STM")}</h3>` + tr(`
     <p>Live bus positions normally come from Prochain Arrêt's shared feed, so no key is needed.
@@ -1785,7 +1796,7 @@ function tour(force = false) {
   // the live feed updates every 20 s; nothing runs while the app is in the background
   const visible = () => document.visibilityState === "visible";
   // the status label follows the same update, so it never shows an old "Connecting…" or "Feed error"
-  addEventListener("pa-tick", () => { loadVehicles(); loadStatus(); });
+  addEventListener("pa-tick", () => { loadVehicles(); loadStatus(); tickRing(); });
   setInterval(applyTheme, 60000);   // sunrise / sunset
   document.addEventListener("visibilitychange", () => { if (visible()) applyTheme(); });
   setInterval(() => { if (document.visibilityState === "visible") render(); }, 20000);

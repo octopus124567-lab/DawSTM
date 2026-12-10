@@ -372,12 +372,14 @@ const Engine = (() => {
     return best;
   }
 
+  let nextPollAt = 0;   // when the next live update is due (the status ring counts down to it)
   function startPolling() {
     const tick = () => {
       clearTimeout(pollTimer);
       // the page redraws vehicles once per feed update ("pa-tick"), so nothing else needs its own timer
       if (document.visibilityState === "visible") { poll().finally(() => dispatchEvent(new Event("pa-tick"))); pollDisruptions(); }
       pollTimer = setTimeout(tick, POLL_MS);
+      nextPollAt = Date.now() + POLL_MS;
     };
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") tick(); });
     tick();
@@ -1564,5 +1566,5 @@ const Engine = (() => {
     throw new Error("404 " + path);
   }
 
-  return { load, api, geocode, prepareWalk: () => loadWalk(), setKey, apiKey, liveSource, poll, pollDisruptions, _predict: predict, _features: features };
+  return { load, api, geocode, prepareWalk: () => loadWalk(), setKey, apiKey, liveSource, poll, pollDisruptions, nextPoll: () => ({ at: nextPollAt, every: POLL_MS }), _predict: predict, _features: features };
 })();
