@@ -1,11 +1,11 @@
 // Prochain Arrêt service worker: keeps the app + timetable on the phone so it opens
 // instantly and works without signal (live positions need a connection).
 // Bump VERSION whenever you upload new files.
-const VERSION = "pa-2026-12-10c";
+const VERSION = "pa-2026-12-11a";
 // The timetable (about 8 MB) lives in its own cache so app updates don't download it again.
 // Bump DATA only when the files in data/ are rebuilt (new GTFS).
 const DATA = "data-2026-12-06";
-const DATA_FILES = ["data/static.json", "data/timetable.bin", "data/model.json", "data/segtimes.bin", "data/motion.bin"];
+const DATA_FILES = ["data/static.json", "data/timetable.bin", "data/model.json", "data/segtimes.bin", "data/motion.bin", "data/motion-net.bin", "data/motion-road.bin"];
 const SHELL = ["./", "index.html", "legal.html", "boot.js", "styles.css", "engine.js", "app.js", "manifest.webmanifest",
   "icons/pa-icon-192.png", "icons/pa-apple-touch-icon.png", "icons/logo.svg", "icons/favicon-64.png",
   "https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css", "https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"];

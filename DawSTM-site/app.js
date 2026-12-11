@@ -1527,6 +1527,128 @@ async function loadProfiles() {
     }
     PROF = P;
   } catch (e) { console.warn("motion profiles", e); }
+  try { [NET, ROAD] = await Promise.all([loadNet(), loadRoad()]); } catch (e) { console.warn("motion network", e); }
+}
+/* ---- the motion network (research/motion2_final.py, data/motion-net.bin): from the report, the bus's last
+ * three reports, the stops / lights / stop signs ahead (data/motion-road.bin) and the profile, it corrects
+ * the profile's guess of how far the bus goes in the next 8-45 s. Held-out days, buses en route, 20 s after a
+ * report: median error 10 m (profile alone 14 m), worst 10% 70 m (105 m). */
+let NET = null, ROAD = null;
+const f16 = (h) => { const s = h & 0x8000 ? -1 : 1, e = (h >> 10) & 31, f = h & 1023;
+  return e === 0 ? s * f * 2 ** -24 : e === 31 ? (f ? NaN : s * Infinity) : s * (1 + f / 1024) * 2 ** (e - 15); };
+async function loadNet() {
+  const buf = await (await fetch("data/motion-net.bin")).arrayBuffer(), dv = new DataView(buf);
+  if (new TextDecoder().decode(new Uint8Array(buf, 0, 4)) !== "PANN") return null;
+  const nIn = dv.getUint16(6, true), nL = dv.getUint16(8, true);
+  let o = 10;
+  const mu = new Float32Array(buf.slice(o, o + 4 * nIn)); o += 4 * nIn;
+  const sd = new Float32Array(buf.slice(o, o + 4 * nIn)); o += 4 * nIn;
+  const layers = [];
+  for (let l = 0; l < nL; l++) {
+    const out = dv.getUint16(o, true), inp = dv.getUint16(o + 2, true); o += 4;
+    const W = new Float32Array(out * inp), b = new Float32Array(out);
+    for (let i = 0; i < out * inp; i++, o += 2) W[i] = f16(dv.getUint16(o, true));
+    for (let i = 0; i < out; i++, o += 2) b[i] = f16(dv.getUint16(o, true));
+    layers.push({ out, inp, W, b });
+  }
+  return { nIn, mu, sd, layers };
+}
+async function loadRoad() {
+  const buf = await (await fetch("data/motion-road.bin")).arrayBuffer(), dv = new DataView(buf);
+  if (new TextDecoder().decode(new Uint8Array(buf, 0, 4)) !== "PARD") return null;
+  const n = dv.getUint16(6, true), heads = [], M = new Map();
+  let o = 8;
+  for (let i = 0; i < n; i++, o += 12) heads.push([dv.getUint32(o, true), dv.getUint8(o + 4), dv.getUint16(o + 6, true), dv.getUint16(o + 8, true), dv.getUint16(o + 10, true)]);
+  for (const [route, dir, a, b, c] of heads) {
+    const take = (k) => { const v = new Uint16Array(buf.slice(o, o + 2 * k)); o += 2 * k; return v; };
+    M.set(route + "|" + dir, { stops: take(a), lights: take(b), signs: take(c) });
+  }
+  return M;
+}
+function netRun(x) {
+  let h = new Float32Array(NET.nIn);
+  for (let i = 0; i < NET.nIn; i++) h[i] = (x[i] - NET.mu[i]) / NET.sd[i];
+  NET.layers.forEach((L, li) => {
+    const y = new Float32Array(L.out);
+    for (let r = 0; r < L.out; r++) {
+      let acc = L.b[r];
+      const w = r * L.inp;
+      for (let c = 0; c < L.inp; c++) acc += L.W[w + c] * h[c];
+      y[r] = li < NET.layers.length - 1 && acc < 0 ? 0 : acc;
+    }
+    h = y;
+  });
+  return h[0];
+}
+const firstAfter = (a, x) => { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] <= x) lo = m + 1; else hi = m; } return lo; };
+// asked only at the usual report gaps: in the recordings an odd gap (8 s, 30 s) mostly means the bus sent an
+// extra report as it pulled away, so the network's answers in between carry that and aren't usable here
+const NET_H = [20, 40];
+// zoomed in, on or near the screen (the rest keep the profile's guess until their next report)
+let netBox = null, netBoxAt = 0;
+function netWanted(v) {
+  if (!map || lz() < 12.5) return false;
+  if (Date.now() - netBoxAt > 500) {
+    const bb = map.getBounds(), pl = (bb.getEast() - bb.getWest()) * 0.5, pa = (bb.getNorth() - bb.getSouth()) * 0.5;
+    netBox = [bb.getWest() - pl, bb.getEast() + pl, bb.getSouth() - pa, bb.getNorth() + pa]; netBoxAt = Date.now();
+  }
+  return v.lon > netBox[0] && v.lon < netBox[1] && v.lat > netBox[2] && v.lat < netBox[3];
+}
+// the bus's reports on this trip and line, oldest first: { t (ms), s (m, never going back), v }
+const Hist = new Map();
+function netTrack(id, sh, pr, rd, s0, v0, tRep, b, prof) {
+  const h = (Hist.get(id) || []).filter((x) => tRep - x.t < 300000 && x.t < tRep);
+  // a run: consecutive reports no more than 60 s apart
+  let k = h.length;
+  while (k > 0 && (k === h.length ? tRep : h[k].t) - h[k - 1].t <= 60000) k--;
+  const run = h.slice(k);
+  const sP = run.map((x) => Math.min(x.s, s0));
+  const has = run.length >= 3;
+  const nb = pr.nb, bi = (x) => Math.min(nb - 1, Math.max(0, Math.floor(x / PBIN))), rb = pr.ratio[b] / 64;
+  const tAt = (j) => pr.T[j] / 4 * rb, b0 = bi(s0);
+  const ptime = (L, mov) => { let t = 0; for (let j = b0; j <= bi(s0 + L); j++) t += mov ? Math.min(pr.TM[j] / 4, tAt(j)) : tAt(j); return t; };
+  // when it last moved (speed >= 2 m/s or 10 m on since the report before)
+  let lastMove = -1;
+  const all = run.concat([{ t: tRep, s: s0, v: v0 }]);
+  for (let i = 0; i < all.length; i++) if (all[i].v >= 2 || (i > 0 && all[i].s - all[i - 1].s > 10)) lastMove = all[i].t;
+  const nx = (a) => { const i = firstAfter(a, s0 + 2); return i < a.length ? Math.min(a[i] - s0, 400) : 400; };
+  const pv = (a) => { const i = firstAfter(a, s0 + 2) - 1; return i >= 0 ? Math.min(s0 - a[i], 400) : 400; };
+  const x = new Float32Array(NET.nIn);
+  const n = run.length;
+  x.set([v0, v0 < 1 ? 1 : 0,
+    has ? s0 - sP[n - 1] : 0, has ? (tRep - run[n - 1].t) / 1000 : 0, has ? s0 - sP[n - 2] : 0, has ? (tRep - run[n - 2].t) / 1000 : 0,
+    has ? s0 - sP[n - 3] : 0, has ? (tRep - run[n - 3].t) / 1000 : 0,
+    has ? (lastMove >= 0 ? Math.min(300, (tRep - lastMove) / 1000) : 300) : 0, has ? 1 : 0,
+    rd ? nx(rd.stops) : 400, rd ? nx(rd.lights) : 400, rd ? nx(rd.signs) : 400, rd ? pv(rd.stops) : 400,
+    ptime(50), ptime(100), ptime(200), ptime(400), pr.R[b0], ptime(50, true), s0 / Math.max(sh.len, 1)]);
+  // the network's distance at each horizon, never going back
+  const D = [0], Ht = [0];
+  for (const dt of NET_H) {
+    const p = prof[dt] - s0;
+    x[21] = dt; x[22] = p; x[23] = p / dt;
+    D.push(Math.max(D[D.length - 1], p + netRun(x))); Ht.push(dt);
+  }
+  D.push(D[2] + (D[2] - D[1]) / 4); Ht.push(45);
+  // a smooth, never-reversing path through those points (monotone cubic), sampled every second
+  const m = Ht.length, dl = [], tg = new Array(m).fill(0);
+  for (let i = 0; i < m - 1; i++) dl.push((D[i + 1] - D[i]) / (Ht[i + 1] - Ht[i]));
+  for (let i = 1; i < m - 1; i++) tg[i] = dl[i - 1] * dl[i] <= 0 ? 0 : (dl[i - 1] + dl[i]) / 2;
+  tg[0] = Math.min(dl[0] * 1.5, Math.max(v0, dl[0] * 0.5)); tg[m - 1] = dl[m - 2];
+  for (let i = 0; i < m - 1; i++) {
+    if (dl[i] === 0) { tg[i] = tg[i + 1] = 0; continue; }
+    const a = tg[i] / dl[i], c = tg[i + 1] / dl[i], q = a * a + c * c;
+    if (q > 9) { const t = 3 / Math.sqrt(q); tg[i] = t * a * dl[i]; tg[i + 1] = t * c * dl[i]; }
+  }
+  const out = new Float32Array(PH + 1);
+  let seg = 0;
+  for (let t = 0; t <= PH; t++) {
+    while (seg < m - 2 && t > Ht[seg + 1]) seg++;
+    const hh = Ht[seg + 1] - Ht[seg], u = (t - Ht[seg]) / hh, u2 = u * u, u3 = u2 * u;
+    const d = (2 * u3 - 3 * u2 + 1) * D[seg] + (u3 - 2 * u2 + u) * hh * tg[seg] + (-2 * u3 + 3 * u2) * D[seg + 1] + (u3 - u2) * hh * tg[seg + 1];
+    out[t] = Math.min(sh.len, s0 + Math.max(0, d));
+  }
+  for (let t = 1; t <= PH; t++) out[t] = Math.max(out[t], out[t - 1]);
+  return out;
 }
 // tested on 3 held-out days (1.1 M samples): 20 s after a report the bus is a median 9 m from where the model
 // puts it (30 m with the previous speed model, 30 m standing still); 40 s after, 22 m (77 m, 115 m).
@@ -1575,7 +1697,9 @@ function railS(m, t) {
   }
   return K[K.length - 1].s;
 }
-const CORR_TAU = 1.4;   // s for a new report to be blended in
+// a new report is blended in over CORR_T s along an ease-in-out curve: no sudden start or stop
+const CORR_T = 3;
+const ease = (u) => (u >= 1 ? 1 : u <= 0 ? 0 : u * u * u * (u * (u * 6 - 15) + 10));
 const Motion = new Map();   // vehicle id -> how it is moving
 let vData = null, vItems = [], vLoop = 0, vUpdAt = 0, vHooked = false;
 // distance along the line the motion model puts the vehicle at time T (ms)
@@ -1587,7 +1711,7 @@ function baseS(m, T) {
 // where a vehicle is drawn at time T (ms)
 function motionAt(m, T) {
   if (m.sh) {
-    let s = baseS(m, T) + m.corr * Math.exp(-Math.max(0, T - m.tCorr) / 1000 / CORR_TAU);
+    let s = baseS(m, T) + m.corr * (1 - ease((T - m.tCorr) / 1000 / CORR_T));
     if (!m.back && s < m.sLast) s = m.sLast;   // a bus that ran ahead waits rather than reversing
     m.sLast = s = Math.min(s, m.sh.len);
     return m.last = shapePoint(m.sh, s);
@@ -1611,9 +1735,18 @@ function motionUpdate(v, T) {
   } else if (sh && !rail) {
     const [s, d] = onShape(sh, v.lon * KX, v.lat * KY);
     if (d < 70) {
-      const pr = PROF && PROF.get(v.route_id + "|" + v.direction_id), b = Engine.bucket ? Engine.bucket() : 2;
+      const key = v.route_id + "|" + v.direction_id, pr = PROF && PROF.get(key), b = Engine.bucket ? Engine.bucket() : 2;
       m.sh = sh;
       m.track = pr ? profTrack(sh, pr, s, v.spd || 0, b) : plainTrack(sh, s, v.spd || 0, v.typ || v.spd || 0);
+      // the network, for the buses worth the work: on screen when zoomed in (zoomed out it isn't visible)
+      m.s0 = s; m.v0 = v.spd || 0; m.b = b; m.pr = pr;   // kept for checking predictions against the next report
+      // worked out over the next frames (a few ms each), not all at once when 200 reports land together
+      if (pr && NET && netWanted(v)) NetQ.push([v.id, m, sh, pr, ROAD && ROAD.get(key), s, v.spd || 0, tRep, b]);
+      const hl = Hist.get(v.id) || [];
+      if (!hl.length || hl[hl.length - 1].trip !== v.trip_id || hl[hl.length - 1].sh !== sh) hl.length = 0;
+      if (!hl.length || hl[hl.length - 1].t < tRep - 1000) hl.push({ t: tRep, s: Math.max(s, hl.length ? hl[hl.length - 1].s : s), v: v.spd || 0, trip: v.trip_id, sh });
+      while (hl.length > 6) hl.shift();
+      Hist.set(v.id, hl);
     }
   }
   if (m.sh) {
@@ -1664,7 +1797,23 @@ function renderVehicles() {
   }
   vehFrame(); vehSchedule();
 }
+// network paths waiting to be worked out; each replaces the profile's path without moving the bus on screen
+const NetQ = [];
+function netDrain() {
+  const t0 = performance.now();
+  while (NetQ.length && performance.now() - t0 < 4) {
+    const [id, m, sh, pr, rd, s, v0, tRep, b] = NetQ.shift();
+    if (Motion.get(id) !== m) continue;   // a newer report came in meanwhile
+    const tgt = m.pending || m, tr = netTrack(id, sh, pr, rd, s, v0, tRep, b, tgt.track);
+    if (m.sh) {
+      const T = Date.now(), drawn = baseS(m, T) + m.corr * (1 - ease((T - m.tCorr) / 1000 / CORR_T));
+      m.track = tr; m.corr = drawn - baseS(m, T); m.tCorr = T;
+    } else tgt.track = tr;
+    m.net = true;
+  }
+}
 function vehFrame() {
+  if (NetQ.length) netDrain();
   if (!map) return;
   const T = Date.now();
   // zoomed in, only the vehicles on (or just off) the screen are drawn and moved
@@ -1693,9 +1842,11 @@ function vehFrame() {
 function vehSchedule() {
   clearTimeout(vLoop);
   if (!map || document.hidden) return;
+  // about a sixth of a pixel per frame for a bus at city speed: ~30 fps zoomed in on the street,
+  // a few per second for the whole island
   const mpp = 40075016 * Math.cos(45.5 * Math.PI / 180) / (512 * 2 ** map.getZoom());
-  let ms = Math.min(1000, Math.max(50, mpp * 0.5 / 12 * 1000));
-  if (Date.now() - vUpdAt < 4500) ms = Math.max(50, ms / 4);
+  let ms = Math.min(1000, Math.max(33, mpp * 0.15 / 12 * 1000));
+  if (Date.now() - vUpdAt < CORR_T * 1000 + 500) ms = Math.max(33, ms / 3);
   vLoop = setTimeout(() => requestAnimationFrame(() => { vehFrame(); vehSchedule(); }), ms);
 }
 
