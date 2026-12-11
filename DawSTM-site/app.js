@@ -1463,16 +1463,102 @@ function vehTip(v, r, rail) {
   return `Bus ${esc(r.short_name)} · ${v.delay == null ? tr("no delay data", "retard inconnu") : v.delay >= 1.5 ? `${Math.round(v.delay)} ${tr("min late", "min de retard")}`
     : v.delay <= -1 ? `${Math.round(-v.delay)} ${tr("min early", "min d'avance")}` : tr("on time", "à l'heure")}`;
 }
-let vPos = new Map(), vTween = 0;   // where each vehicle is drawn right now
+/* Buses report about every 20 s. In between, each bus keeps moving along its line: from the speed it
+ * reported, easing within ~12 s to how fast buses usually go on that stretch at this time of day.
+ * When a new report comes in, the bus isn't moved there at once: the difference is blended away over
+ * a few seconds, and a bus that ran a little ahead waits instead of reversing.
+ * Redraws are paced to the zoom (a bus must move about half a pixel to be worth a frame), so zoomed out
+ * it costs about one redraw a second, and nothing runs while the app is in the background. */
+const KX = Math.cos(45.5 * Math.PI / 180) * 111320, KY = 110540;   // metres per degree in Montréal
+const SHAPES = new Map();
+function shapeOf(rid, dir) {
+  const key = rid + "|" + dir;
+  if (SHAPES.has(key)) return SHAPES.get(key);
+  const pts = Engine.dirShape ? Engine.dirShape(rid, dir) : null;
+  let sh = null;
+  if (pts && pts.length > 1) {
+    const n = pts.length, x = new Float64Array(n), y = new Float64Array(n), cum = new Float64Array(n);
+    for (let i = 0; i < n; i++) { x[i] = pts[i][1] * KX; y[i] = pts[i][0] * KY; if (i) cum[i] = cum[i - 1] + Math.hypot(x[i] - x[i - 1], y[i] - y[i - 1]); }
+    sh = { x, y, cum, len: cum[n - 1] };
+  }
+  SHAPES.set(key, sh);
+  return sh;
+}
+// distance along the shape of the point nearest (px, py), and how far off the line it is
+function onShape(sh, px, py) {
+  let best = Infinity, bs = 0;
+  for (let i = 0; i < sh.x.length - 1; i++) {
+    const ax = sh.x[i], ay = sh.y[i], dx = sh.x[i + 1] - ax, dy = sh.y[i + 1] - ay, l2 = dx * dx + dy * dy || 1e-9;
+    const t = Math.min(1, Math.max(0, ((px - ax) * dx + (py - ay) * dy) / l2));
+    const ex = px - ax - t * dx, ey = py - ay - t * dy, d2 = ex * ex + ey * ey;
+    if (d2 < best) { best = d2; bs = sh.cum[i] + t * (sh.cum[i + 1] - sh.cum[i]); }
+  }
+  return [bs, Math.sqrt(best)];
+}
+function shapePoint(sh, s) {
+  s = Math.min(sh.len, Math.max(0, s));
+  let lo = 0, hi = sh.cum.length - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (sh.cum[m] <= s) lo = m; else hi = m; }
+  const L = sh.cum[hi] - sh.cum[lo] || 1e-9, t = (s - sh.cum[lo]) / L;
+  const dx = sh.x[hi] - sh.x[lo], dy = sh.y[hi] - sh.y[lo];
+  return [(sh.x[lo] + t * dx) / KX, (sh.y[lo] + t * dy) / KY, (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360];
+}
+// tuned on the live feed: over 20 s this lands a median 33 m from the next report (45 m standing still,
+// 215 m vs 110 m for the worst 10%); 0.9 because buses stop more than any average shows
+const V_TAU = 25, V_MAX_AHEAD = 45, CORR_TAU = 1.4, V_K = 0.9;   // s: speed easing, longest guess, blend-in time
+const ahead = (m, tau) => { tau = Math.min(tau, V_MAX_AHEAD); return V_K * (m.vt * tau + (m.vi - m.vt) * V_TAU * (1 - Math.exp(-tau / V_TAU))); };
+const Motion = new Map();   // vehicle id -> how it is moving
+let vData = null, vItems = [], vLoop = 0, vUpdAt = 0, vHooked = false;
+// where a vehicle is drawn at time T (ms)
+function motionAt(m, T) {
+  if (m.sh) {
+    const tau = Math.max(0, (T - m.tRep) / 1000);
+    let s = m.sRep + ahead(m, tau) + m.corr * Math.exp(-Math.max(0, T - m.tCorr) / 1000 / CORR_TAU);
+    if (!m.back && s < m.sLast) s = m.sLast;   // a bus that ran ahead waits rather than reversing
+    m.sLast = s = Math.min(s, m.sh.len);
+    const p = shapePoint(m.sh, s);
+    return m.last = p;
+  }
+  const k = Math.min(1, Math.max(0, (T - m.tCorr) / 1200)), e = k * (2 - k);   // no line to follow: glide to the report
+  return m.last = [m.from[0] + (m.to[0] - m.from[0]) * e, m.from[1] + (m.to[1] - m.from[1]) * e, m.bearing];
+}
+// a new report: keep the bus where it is drawn and blend the difference away
+function motionUpdate(v, T) {
+  const old = Motion.get(v.id), was = old && old.last;
+  const tRep = T - (v.age || 0) * 1000;
+  if (old && old.trip === v.trip_id && old.lat === v.lat && old.lon === v.lon && Math.abs(old.tRep - tRep) < 1500) return old;   // same report
+  const m = { trip: v.trip_id, tRep, lat: v.lat, lon: v.lon, tCorr: T, corr: 0, back: false, sLast: -Infinity,
+    vi: v.spd || 0, vt: v.typ || v.spd || 0, bearing: v.bearing ?? 0, sh: null };
+  const sh = v.kind === "bus" && shapeOf(v.route_id, v.direction_id);
+  if (sh) {
+    const [s, d] = onShape(sh, v.lon * KX, v.lat * KY);
+    if (d < 70) {
+      m.sh = sh; m.sRep = s;
+      if (old && old.sh === sh && old.trip === v.trip_id && was) {
+        const nowPred = s + ahead(m, Math.max(0, (T - tRep) / 1000));
+        const diff = old.sLast - nowPred;   // > 0: we were ahead of where the bus really is
+        if (Math.abs(diff) < 4000) {
+          m.corr = diff;
+          m.back = diff > 150;   // far ahead: slide back; a little ahead: wait for the bus
+          m.sLast = m.back ? -Infinity : old.sLast;
+        }
+      } else if (was) {   // it just joined this line (new trip, back on route): glide over from where it was drawn
+        m.sh = null; m.from = was; m.to = shapePoint(sh, s + ahead(m, Math.max(0, (T - tRep) / 1000)));
+        m.pending = { sh, s };
+      }
+    }
+  }
+  if (!m.sh && !m.pending) { m.to = [v.lon, v.lat, v.bearing ?? 0]; m.from = was && Math.hypot((was[0] - v.lon) * KX, (was[1] - v.lat) * KY) < 4000 ? was : m.to; }
+  Motion.set(v.id, m);
+  return m;
+}
 function renderVehicles() {
   if (!map) return;
   const { buses, metro, routes } = state.vehicles;
-  // gliding costs battery, so only when zoomed in enough to see vehicles move, and only for the ones on screen
-  const glide = lz() >= 12.5 && !document.hidden;
-  const bb = map.getBounds(), padLo = (bb.getEast() - bb.getWest()) * 0.15, padLa = (bb.getNorth() - bb.getSouth()) * 0.15;
-  const inView = (c) => c[0] > bb.getWest() - padLo && c[0] < bb.getEast() + padLo && c[1] > bb.getSouth() - padLa && c[1] < bb.getNorth() + padLa;
-  const items = [];
-  let moving = false;
+  const T = Date.now(), fresh = vData !== state.vehicles;
+  if (fresh) { vData = state.vehicles; vUpdAt = T; }
+  const ids = new Set();
+  vItems = [];
   for (const v of [...buses, ...metro]) {
     const r = routes[v.route_id] || { color: "CF5C36", text_color: "050517", short_name: v.route_id };
     const isSel = state.focusTrip ? v.trip_id === state.focusTrip : false;
@@ -1480,37 +1566,56 @@ function renderVehicles() {
       (state.focusDir != null && v.direction_id !== state.focusDir));
     const rail = v.kind !== "bus";
     const ring = rail ? "#EFC88B" : ringColor(v.delay);
-    const to = [v.lon, v.lat];
-    let from = vPos.get(v.id) || to;
-    if (!glide || Math.abs(from[0] - to[0]) + Math.abs(from[1] - to[1]) > 0.012 || !(inView(from) || inView(to))) from = to;   // jump instead
-    if (from !== to && (from[0] !== to[0] || from[1] !== to[1])) moving = true;
+    const m = fresh || !Motion.has(v.id) ? motionUpdate(v, T) : Motion.get(v.id);
+    ids.add(v.id);
     const label = String(r.short_name);
-    items.push({ id: v.id, from, to, props: {
+    vItems.push({ m, arrow: v.bearing != null && !rail && !off, props: {
       color: "#" + r.color, tc: "#" + r.text_color, ring, label, ts: label.length > 3 ? 0.72 : 1,
       m: isSel ? 1.3 : off ? 0.7 : rail ? 1.12 : 1, op: off ? 0.3 : 1, sw: isSel ? 1.6 : rail ? 1.3 : 1,
-      lbl: off ? 0 : 1, arrow: v.bearing != null && !rail && !off ? 1 : 0,
-      arrowImg: ring === "#050517" ? "arrow-black" : "arrow-cream", bearing: v.bearing ?? 0,
+      lbl: off ? 0 : 1, arrow: 0, arrowImg: ring === "#050517" ? "arrow-black" : "arrow-cream", bearing: 0,
       z: isSel ? 3 : off ? 0 : rail ? 2 : 1, trip: v.trip_id, tip: vehTip(v, r, rail) } });
   }
-  const t0 = performance.now(), DUR = 1000;
-  let last = -1e9;
-  const frame = (now) => {
-    const k = moving ? Math.min(1, (now - t0) / DUR) : 1;
-    if (k < 1 && now - last < 45) { vTween = requestAnimationFrame(frame); return; }   // ~20 fps is plenty for a glide
-    last = now;
-    const pos = new Map();
-    const e = k * (2 - k);
-    const features = items.map((it) => {
-      const c = k === 1 ? it.to : [it.from[0] + (it.to[0] - it.from[0]) * e, it.from[1] + (it.to[1] - it.from[1]) * e];
-      pos.set(it.id, c);
-      return { type: "Feature", geometry: { type: "Point", coordinates: c }, properties: it.props };
-    });
-    vPos = pos;
-    setData("veh", FC(features));
-    vTween = k < 1 ? requestAnimationFrame(frame) : 0;
-  };
-  cancelAnimationFrame(vTween);
-  frame(t0);
+  if (fresh) for (const id of Motion.keys()) if (!ids.has(id)) Motion.delete(id);
+  if (!vHooked) {
+    vHooked = true;
+    map.on("moveend", () => { vehFrame(); vehSchedule(); });
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) { vehFrame(); vehSchedule(); } });
+  }
+  vehFrame(); vehSchedule();
+}
+function vehFrame() {
+  if (!map) return;
+  const T = Date.now();
+  // zoomed in, only the vehicles on (or just off) the screen are drawn and moved
+  let inView = () => true;
+  if (lz() >= 12.5) {
+    const bb = map.getBounds(), pl = (bb.getEast() - bb.getWest()) * 0.4, pa = (bb.getNorth() - bb.getSouth()) * 0.4;
+    const w = bb.getWest() - pl, e = bb.getEast() + pl, s = bb.getSouth() - pa, n = bb.getNorth() + pa;
+    inView = (c) => c[0] > w && c[0] < e && c[1] > s && c[1] < n;
+  }
+  const features = [];
+  for (const it of vItems) {
+    const m = it.m;
+    if (m.pending && T - m.tCorr >= 1200) {   // finished gliding onto its line: follow it from here
+      m.sh = m.pending.sh; m.sRep = m.pending.s; m.pending = null; m.sLast = -Infinity;
+    }
+    const c = motionAt(m, T);
+    if (!inView(c)) continue;
+    const p = it.props;
+    p.arrow = it.arrow ? 1 : 0;
+    p.bearing = m.sh ? c[2] : m.bearing;
+    features.push({ type: "Feature", geometry: { type: "Point", coordinates: [c[0], c[1]] }, properties: p });
+  }
+  setData("veh", FC(features));
+}
+// next redraw: when the fastest bus will have moved about half a pixel (quicker while reports are blending in)
+function vehSchedule() {
+  clearTimeout(vLoop);
+  if (!map || document.hidden) return;
+  const mpp = 40075016 * Math.cos(45.5 * Math.PI / 180) / (512 * 2 ** map.getZoom());
+  let ms = Math.min(1000, Math.max(50, mpp * 0.5 / 12 * 1000));
+  if (Date.now() - vUpdAt < 4500) ms = Math.max(50, ms / 4);
+  vLoop = setTimeout(() => requestAnimationFrame(() => { vehFrame(); vehSchedule(); }), ms);
 }
 
 /* ---------------------------------------------------------------- status, key, model info */

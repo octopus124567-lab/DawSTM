@@ -1,7 +1,7 @@
 // Prochain Arrêt service worker: keeps the app + timetable on the phone so it opens
 // instantly and works without signal (live positions need a connection).
 // Bump VERSION whenever you upload new files.
-const VERSION = "pa-2026-12-10a";
+const VERSION = "pa-2026-12-10b";
 // The timetable (about 8 MB) lives in its own cache so app updates don't download it again.
 // Bump DATA only when the files in data/ are rebuilt (new GTFS).
 const DATA = "data-2026-12-06";

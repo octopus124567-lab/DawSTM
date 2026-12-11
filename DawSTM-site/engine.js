@@ -607,7 +607,29 @@ const Engine = (() => {
   function vehJson(v) {
     return { id: v.id, trip_id: v.trip_id, route_id: v.route_id, lat: v.lat, lon: v.lon, bearing: v.bearing,
       delay: v.delay == null ? null : Math.round(v.delay * 10) / 10, occupancy: v.occupancy,
-      age: Math.round(now() - v.ts), direction_id: v.direction_id, kind: "bus" };
+      age: Math.round(now() - v.ts), direction_id: v.direction_id, kind: "bus",
+      // for moving the bus between reports: its speed when it reported, and how fast buses usually go here now
+      spd: v.status === 1 && v.speed < 1 ? 0 : Math.min(20, Math.max(0, v.speed || 0)), typ: typSpeed(v) };
+  }
+  let bucketAt = 0, bucketV = 0;   // the time-of-day bucket, worked out once a minute (formatting dates is slow)
+  function nowBucket() {
+    const t = now();
+    if (t - bucketAt > 60) { const p = parts(t); bucketV = bucketOf(p.h, p.dow); bucketAt = t; }
+    return bucketV;
+  }
+  // typical speed (m/s) over the next two stretches between stops at this time of day, stops included
+  function typSpeed(v) {
+    if (v.t == null || v.progress == null) return null;
+    const ts = tripStops(v.t), n = ts.dep.length;
+    const s0 = A.patOff[A.profPat[A.tripProf[v.t]]], b = nowBucket();
+    const kx = Math.cos(ts.lat[0] * Math.PI / 180) * 111320, ky = 110540;
+    let L = 0, T = 0;
+    for (let j = Math.max(0, Math.floor(v.progress)); j < Math.min(n - 1, Math.floor(v.progress) + 2); j++) {
+      const id = SEG ? SEG.pid[s0 + j] : 0xFFFFFFFF, seg = id !== 0xFFFFFFFF ? SEG.tab[id * 10 + b] : 0;
+      L += Math.hypot((ts.lon[j + 1] - ts.lon[j]) * kx, (ts.lat[j + 1] - ts.lat[j]) * ky);
+      T += seg || ts.dep[j + 1] - ts.dep[j];
+    }
+    return T > 0 ? Math.min(16, Math.max(1.5, L / T)) : null;
   }
 
   function nearby(lat, lon, radius = 650) {
@@ -1566,5 +1588,6 @@ const Engine = (() => {
     throw new Error("404 " + path);
   }
 
-  return { load, api, geocode, prepareWalk: () => loadWalk(), setKey, apiKey, liveSource, poll, pollDisruptions, nextPoll: () => ({ at: nextPollAt, every: POLL_MS }), _predict: predict, _features: features };
+  return { load, api, geocode, prepareWalk: () => loadWalk(), setKey, apiKey, liveSource, poll, pollDisruptions, dirShape: (rid, dir) => { const r = routeById.get(rid), d = r && r.dirs.find((x) => x.dir === dir); return d ? d.shape : null; },
+    nextPoll: () => ({ at: nextPollAt, every: POLL_MS }), _predict: predict, _features: features };
 })();
