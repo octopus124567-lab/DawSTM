@@ -783,10 +783,14 @@ const Engine = (() => {
           while (i < last - 1 && ts.dep[i + 1] <= s) i++;
           const f = Math.min(1, Math.max(0, (s - ts.dep[i]) / Math.max(1, ts.dep[i + 1] - ts.dep[i])));
           const r = routeIdx[A.tripRoute[t]];
+          // the stations around it with their departure times (unix s), so the map can run the train
+          // between them like a train: waiting at the platform, speeding up, slowing into the next one
+          const legs = [];
+          for (let k = Math.max(0, i - 1); k <= Math.min(last, i + 3); k++) legs.push([ts.lat[k], ts.lon[k], n - s + ts.dep[k]]);
           out.push({ id: "M" + A.tripId[t], trip_id: String(A.tripId[t]), route_id: r.id, kind: kindOf(r),
             direction_id: A.tripDir[t],
             lat: ts.lat[i] + f * (ts.lat[i + 1] - ts.lat[i]), lon: ts.lon[i] + f * (ts.lon[i + 1] - ts.lon[i]),
-            headsign: S.headsigns[A.tripHead[t]] });
+            headsign: S.headsigns[A.tripHead[t]], legs });
         }
       }
     }
@@ -1589,5 +1593,6 @@ const Engine = (() => {
   }
 
   return { load, api, geocode, prepareWalk: () => loadWalk(), setKey, apiKey, liveSource, poll, pollDisruptions, dirShape: (rid, dir) => { const r = routeById.get(rid), d = r && r.dirs.find((x) => x.dir === dir); return d ? d.shape : null; },
+    bucket: () => nowBucket(),
     nextPoll: () => ({ at: nextPollAt, every: POLL_MS }), _predict: predict, _features: features };
 })();

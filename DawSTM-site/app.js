@@ -1463,8 +1463,10 @@ function vehTip(v, r, rail) {
   return `Bus ${esc(r.short_name)} · ${v.delay == null ? tr("no delay data", "retard inconnu") : v.delay >= 1.5 ? `${Math.round(v.delay)} ${tr("min late", "min de retard")}`
     : v.delay <= -1 ? `${Math.round(-v.delay)} ${tr("min early", "min d'avance")}` : tr("on time", "à l'heure")}`;
 }
-/* Buses report about every 20 s. In between, each bus keeps moving along its line: from the speed it
- * reported, easing within ~12 s to how fast buses usually go on that stretch at this time of day.
+/* Buses report about every 20 s. In between, each bus keeps moving along its line, following what buses
+ * usually do on each stretch at this time of day (the motion profiles below): slowing for busy stops,
+ * lights and stop signs. Trains run between
+ * stations from the timetable.
  * When a new report comes in, the bus isn't moved there at once: the difference is blended away over
  * a few seconds, and a bus that ran a little ahead waits instead of reversing.
  * Redraws are paced to the zoom (a bus must move about half a pixel to be worth a frame), so zoomed out
@@ -1503,49 +1505,128 @@ function shapePoint(sh, s) {
   const dx = sh.x[hi] - sh.x[lo], dy = sh.y[hi] - sh.y[lo];
   return [(sh.x[lo] + t * dx) / KX, (sh.y[lo] + t * dy) / KY, (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360];
 }
-// tuned on the live feed: over 20 s this lands a median 33 m from the next report (45 m standing still,
-// 215 m vs 110 m for the worst 10%); 0.9 because buses stop more than any average shows
-const V_TAU = 25, V_MAX_AHEAD = 45, CORR_TAU = 1.4, V_K = 0.9;   // s: speed easing, longest guess, blend-in time
-const ahead = (m, tau) => { tau = Math.min(tau, V_MAX_AHEAD); return V_K * (m.vt * tau + (m.vi - m.vt) * V_TAU * (1 - Math.exp(-tau / V_TAU))); };
+/* ---- motion profiles (data/motion.bin, built from weeks of recorded bus positions by
+ * research/profiles_*.py): for every 25 m of every bus line, how long buses take to get through (moving,
+ * plus the expected wait at lights, stop signs and stops), the part of that spent moving, and how long a
+ * bus seen stopped there usually stays; and per line, how much slower each time of day is. */
+const PBIN = 25, PH = 45;   // m per bin; how many seconds ahead a report is carried
+let PROF = null;
+async function loadProfiles() {
+  try {
+    const buf = await (await fetch("data/motion.bin")).arrayBuffer(), dv = new DataView(buf);
+    if (new TextDecoder().decode(new Uint8Array(buf, 0, 4)) !== "PAMO" || dv.getUint16(4, true) !== 2) return;
+    const n = dv.getUint16(6, true), heads = [];
+    let o = 8;
+    for (let i = 0; i < n; i++, o += 18) heads.push([dv.getUint32(o, true), dv.getUint8(o + 4), dv.getUint16(o + 6, true), new Uint8Array(buf, o + 8, 10)]);
+    const P = new Map();
+    for (const [route, dir, nb, ratio] of heads) {
+      const T = new Uint8Array(buf, o, nb); o += nb;
+      const TM = new Uint8Array(buf, o, nb); o += nb;
+      const R = new Uint8Array(buf, o, nb); o += nb;
+      P.set(route + "|" + dir, { nb, T, TM, R, ratio });
+    }
+    PROF = P;
+  } catch (e) { console.warn("motion profiles", e); }
+}
+// tested on 3 held-out days (1.1 M samples): 20 s after a report the bus is a median 9 m from where the model
+// puts it (30 m with the previous speed model, 30 m standing still); 40 s after, 22 m (77 m, 115 m).
+// Scaling by how slow the bus had been lately made it slightly worse, so the profile is used as is.
+const P_TAU = 3;   // s for a moving bus's reported speed to give way to the profile
+// where the bus will be each second for the next PH s after its report (same as research/profiles_export.py)
+function profTrack(sh, pr, s0, v0, b, f = 1) {
+  const out = new Float32Array(PH + 1), bi = (s) => Math.min(pr.nb - 1, Math.max(0, Math.floor(s / PBIN)));
+  const stopped = v0 < 1, wait = stopped ? pr.R[bi(s0)] * f : 0;
+  let s = out[0] = s0;
+  const rb = pr.ratio[b] / 64;   // this time of day on this line
+  for (let k = 0; k < PH; k++) {
+    const tau = k + 0.5, j = bi(s), t = pr.T[j] / 4 * rb;
+    const pace = (stopped && s - s0 < 2 * PBIN ? Math.min(pr.TM[j] / 4, t) : t) * f;
+    const a = stopped ? 0 : Math.exp(-tau / P_TAU);
+    const v = stopped && tau < wait ? 0 : a * v0 + (1 - a) * PBIN / pace;
+    out[k + 1] = s = Math.min(sh.len, s + v);
+  }
+  return out;
+}
+// no profile for this line: the reported speed easing into the usual speed for the next stops
+function plainTrack(sh, s0, vi, vt) {
+  const out = new Float32Array(PH + 1);
+  for (let k = 0; k <= PH; k++) out[k] = Math.min(sh.len, s0 + 0.9 * (vt * k + (vi - vt) * 25 * (1 - Math.exp(-k / 25))));
+  return out;
+}
+// trains: from the timetable, wait at the platform, speed up, cruise, slow into the next station
+const RAIL = { rem: [30, 1.0], metro: [25, 1.0], train: [45, 0.5] };   // platform wait (s), acceleration (m/s²)
+function trap(L, T, acc, tau) {
+  const disc = acc * acc * T * T - 4 * acc * L;
+  if (disc < 0) { const x = tau / T; return L * x * x * (3 - 2 * x); }   // too tight for the numbers: just ease
+  const v = (acc * T - Math.sqrt(disc)) / 2, t1 = v / acc;
+  if (tau < t1) return 0.5 * acc * tau * tau;
+  if (tau < T - t1) return 0.5 * acc * t1 * t1 + v * (tau - t1);
+  const r = T - tau;
+  return L - 0.5 * acc * r * r;
+}
+function railS(m, t) {
+  const K = m.knots;
+  if (t <= K[0].t) return K[0].s;
+  for (let i = 0; i < K.length - 1; i++) {
+    const a = K[i], b = K[i + 1];
+    if (t > b.t) continue;
+    const gap = b.t - a.t, T = gap - Math.min(m.dwell, gap * 0.35);
+    return t - a.t >= T || T <= 0 ? b.s : a.s + trap(b.s - a.s, T, m.acc, t - a.t);
+  }
+  return K[K.length - 1].s;
+}
+const CORR_TAU = 1.4;   // s for a new report to be blended in
 const Motion = new Map();   // vehicle id -> how it is moving
 let vData = null, vItems = [], vLoop = 0, vUpdAt = 0, vHooked = false;
+// distance along the line the motion model puts the vehicle at time T (ms)
+function baseS(m, T) {
+  if (m.knots) return railS(m, T / 1000);
+  const tau = Math.min(PH, Math.max(0, (T - m.tRep) / 1000)), k = Math.floor(tau), f = tau - k;
+  return k >= PH ? m.track[PH] : m.track[k] + (m.track[k + 1] - m.track[k]) * f;
+}
 // where a vehicle is drawn at time T (ms)
 function motionAt(m, T) {
   if (m.sh) {
-    const tau = Math.max(0, (T - m.tRep) / 1000);
-    let s = m.sRep + ahead(m, tau) + m.corr * Math.exp(-Math.max(0, T - m.tCorr) / 1000 / CORR_TAU);
+    let s = baseS(m, T) + m.corr * Math.exp(-Math.max(0, T - m.tCorr) / 1000 / CORR_TAU);
     if (!m.back && s < m.sLast) s = m.sLast;   // a bus that ran ahead waits rather than reversing
     m.sLast = s = Math.min(s, m.sh.len);
-    const p = shapePoint(m.sh, s);
-    return m.last = p;
+    return m.last = shapePoint(m.sh, s);
   }
   const k = Math.min(1, Math.max(0, (T - m.tCorr) / 1200)), e = k * (2 - k);   // no line to follow: glide to the report
   return m.last = [m.from[0] + (m.to[0] - m.from[0]) * e, m.from[1] + (m.to[1] - m.from[1]) * e, m.bearing];
 }
-// a new report: keep the bus where it is drawn and blend the difference away
+// a new report: keep the vehicle where it is drawn and blend the difference away
 function motionUpdate(v, T) {
   const old = Motion.get(v.id), was = old && old.last;
-  const tRep = T - (v.age || 0) * 1000;
-  if (old && old.trip === v.trip_id && old.lat === v.lat && old.lon === v.lon && Math.abs(old.tRep - tRep) < 1500) return old;   // same report
-  const m = { trip: v.trip_id, tRep, lat: v.lat, lon: v.lon, tCorr: T, corr: 0, back: false, sLast: -Infinity,
-    vi: v.spd || 0, vt: v.typ || v.spd || 0, bearing: v.bearing ?? 0, sh: null };
-  const sh = v.kind === "bus" && shapeOf(v.route_id, v.direction_id);
-  if (sh) {
+  const rail = v.kind !== "bus";
+  const tRep = rail ? T : T - (v.age || 0) * 1000;
+  const key = rail ? (v.legs ? v.legs.map((l) => l[2]).join(",") : v.lat + "," + v.lon) : v.lat + "," + v.lon + "," + Math.round(tRep / 2000);
+  if (old && old.trip === v.trip_id && old.key === key) return old;   // nothing new
+  const m = { trip: v.trip_id, key, tRep, tCorr: T, corr: 0, back: false, sLast: -Infinity, bearing: v.bearing ?? 0, sh: null };
+  const sh = shapeOf(v.route_id, v.direction_id);
+  if (sh && rail && v.legs && v.legs.length > 1 && RAIL[v.kind]) {
+    let prev = -Infinity, ok = true;
+    const knots = v.legs.map(([la, lo, t]) => { const [s, d] = onShape(sh, lo * KX, la * KY); if (d > 150 || s < prev - 30) ok = false; prev = Math.max(prev, s); return { s: prev, t }; });
+    if (ok) { m.sh = sh; m.knots = knots; [m.dwell, m.acc] = RAIL[v.kind]; }
+  } else if (sh && !rail) {
     const [s, d] = onShape(sh, v.lon * KX, v.lat * KY);
     if (d < 70) {
-      m.sh = sh; m.sRep = s;
-      if (old && old.sh === sh && old.trip === v.trip_id && was) {
-        const nowPred = s + ahead(m, Math.max(0, (T - tRep) / 1000));
-        const diff = old.sLast - nowPred;   // > 0: we were ahead of where the bus really is
-        if (Math.abs(diff) < 4000) {
-          m.corr = diff;
-          m.back = diff > 150;   // far ahead: slide back; a little ahead: wait for the bus
-          m.sLast = m.back ? -Infinity : old.sLast;
-        }
-      } else if (was) {   // it just joined this line (new trip, back on route): glide over from where it was drawn
-        m.sh = null; m.from = was; m.to = shapePoint(sh, s + ahead(m, Math.max(0, (T - tRep) / 1000)));
-        m.pending = { sh, s };
+      const pr = PROF && PROF.get(v.route_id + "|" + v.direction_id), b = Engine.bucket ? Engine.bucket() : 2;
+      m.sh = sh;
+      m.track = pr ? profTrack(sh, pr, s, v.spd || 0, b) : plainTrack(sh, s, v.spd || 0, v.typ || v.spd || 0);
+    }
+  }
+  if (m.sh) {
+    if (old && old.sh === m.sh && old.trip === v.trip_id && was) {
+      const diff = old.sLast - baseS(m, T);   // > 0: it was drawn ahead of where it really is
+      if (Math.abs(diff) < 4000) {
+        m.corr = diff;
+        m.back = diff > 150;   // far ahead: slide back; a little ahead: wait for it
+        m.sLast = m.back ? -Infinity : old.sLast;
       }
+    } else if (was) {   // just joined this line (new trip, back on route): glide over from where it was drawn
+      m.pending = { sh: m.sh, track: m.track, knots: m.knots };
+      m.sh = null; m.from = was; m.to = shapePoint(m.pending.sh, m.knots ? railS(m, T / 1000) : m.track[0]);
     }
   }
   if (!m.sh && !m.pending) { m.to = [v.lon, v.lat, v.bearing ?? 0]; m.from = was && Math.hypot((was[0] - v.lon) * KX, (was[1] - v.lat) * KY) < 4000 ? was : m.to; }
@@ -1597,7 +1678,7 @@ function vehFrame() {
   for (const it of vItems) {
     const m = it.m;
     if (m.pending && T - m.tCorr >= 1200) {   // finished gliding onto its line: follow it from here
-      m.sh = m.pending.sh; m.sRep = m.pending.s; m.pending = null; m.sLast = -Infinity;
+      Object.assign(m, m.pending); m.pending = null; m.sLast = -Infinity;
     }
     const c = motionAt(m, T);
     if (!inView(c)) continue;
@@ -1896,6 +1977,7 @@ function tour(force = false) {
   initLocation();
   render({ first: true });
   setTimeout(() => tour(), 900);   // after the first screen has settled
+  loadProfiles();
   loadVehicles(); loadStatus();
   if (!Engine.liveSource()) keyDialog();   // only if there's no shared feed configured
   // the live feed updates every 20 s; nothing runs while the app is in the background
