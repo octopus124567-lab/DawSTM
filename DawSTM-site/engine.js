@@ -379,7 +379,7 @@ const Engine = (() => {
    * The rhythm is learned from when each new copy first arrived: how long after its own timestamp a copy appears
    * drifts between 3 and 11 s, so the timestamp only tells new from old. */
   let nextPollAt = 0, pollEvery = POLL_MS;   // when the next live update is due (the status ring counts down to it)
-  const feedRhythm = { ts: 0, seen: 0, gaps: [], early: 0 };
+  const feedRhythm = { ts: 0, seen: 0, gaps: [], early: 0, due: 0 };   // due: when the relay says the next copy comes
   function feedSeen(ts) {   // true if this copy is newer than the last one
     const R = feedRhythm, t = Date.now() / 1000;
     if (!ts || ts <= R.ts) return false;
@@ -391,12 +391,28 @@ const Engine = (() => {
   function pollDelay(isNew) {
     const R = feedRhythm;
     if (!R.ts) return POLL_MS;
-    if (!isNew && R.early < 4) { R.early++; return 2000; }   // the new copy isn't out yet: look again shortly
+    // the relay holds the request until the next copy: ask 9 s after one arrives (STM's copies come 11-22 s apart),
+    // or 2 s later if it came back with nothing new
+    if (liveSource() === "relay") return isNew ? 9000 : 2000;
+    if (!isNew && R.early < 6) { R.early++; return 2000; }   // the new copy isn't out yet: look again shortly
     const s = [...R.gaps].sort((a, b) => a - b), period = Math.min(40, Math.max(10, s.length ? s[s.length >> 1] : 20));
-    let ms = (R.seen + period - 1) * 1000 - Date.now();   // a little early: a check that is never early
+    // the relay follows STM for everyone, so its word beats what this phone has learned (it is all a phone just
+    // opened has: in 45 s sessions that took the median distance from the real bus from 25 m to 20 m)
+    let ms = R.due > Date.now() - 3000 ? R.due - 1000 - Date.now() : (R.seen + period - 1) * 1000 - Date.now();   // a little early: a check that is never early
     // would not notice the copies drifting earlier and could stay ~10 s behind
     while (ms < 1500) ms += period * 1000;
     return Math.min(ms, 45000);
+  }
+  // each bus's last few reports, from the relay (vehicle id -> [[ts, lat, lon, speed, trip], ...]), fetched on
+  // opening so the motion model doesn't start blind
+  let recent = new Map(), recentAt = 0;
+  async function loadRecent() {
+    if (liveSource() !== "relay" || Date.now() - recentAt < 120000) return;
+    recentAt = Date.now();
+    try {
+      const r = await fetch(relayURL() + "/recent", { cache: "no-store" });
+      if (r.ok) recent = new Map(Object.entries((await r.json()).v || {}));
+    } catch (e) { /* no history: the model manages without */ }
   }
   function startPolling() {
     let gen = 0;
@@ -405,11 +421,14 @@ const Engine = (() => {
       if (document.visibilityState !== "visible") return;
       const g = ++gen, before = feedRhythm.ts;   // a newer tick (the page shown again) takes over the timer
       if (full) pollDisruptions();
-      poll().finally(() => {
+      Promise.all([poll(), full ? loadRecent() : null]).finally(() => {
         if (g !== gen) return;
         const isNew = feedRhythm.ts > before, ms = RT.error ? POLL_MS : pollDelay(isNew);
         // a retry keeps the ring counting toward the copy it is waiting for
-        if (ms > 5000) { pollEvery = ms; nextPollAt = Date.now() + ms; }
+        if (ms > 5000) {   // the ring counts to when the next copy should arrive (the relay says when, if it knows)
+          const due = feedRhythm.due > Date.now() + ms ? feedRhythm.due : Date.now() + ms;
+          pollEvery = due - Date.now(); nextPollAt = due;
+        }
         // the page redraws vehicles once per feed update ("pa-tick"), so nothing else needs its own timer
         if (isNew || !feedRhythm.ts || RT.error) dispatchEvent(new Event("pa-tick"));
         pollTimer = setTimeout(() => tick(ms > 5000), ms);
@@ -422,9 +441,12 @@ const Engine = (() => {
     const src = liveSource();
     if (!src) { RT.error = "no-key"; return; }
     try {
-      const r = await liveFetch("/vehicles", FEED);
+      // through the relay, ask it to hold the request until the copy after the one we have comes out
+      const r = await liveFetch(src === "relay" && feedRhythm.ts ? `/vehicles?after=${feedRhythm.ts}&wait=16` : "/vehicles", FEED);
       if (r.status === 401 || r.status === 403) throw new Error(src === "key" ? "STM rejected the API key" : "Live relay refused the request");
       if (!r.ok) throw new Error(`STM feed HTTP ${r.status}`);
+      const nf = parseFloat(r.headers.get("X-Next-Feed"));
+      feedRhythm.due = isFinite(nf) ? Date.now() + nf * 1000 : 0;
       const veh = decodeVehicles(new Uint8Array(await r.arrayBuffer()));
       if (veh.feedTs && !feedSeen(veh.feedTs) && RT.vehicles) { RT.error = null; return; }   // same copy as before
       for (const v of veh) estimate(v);
@@ -1630,5 +1652,5 @@ const Engine = (() => {
 
   return { load, api, geocode, prepareWalk: () => loadWalk(), setKey, apiKey, liveSource, poll, pollDisruptions, dirShape: (rid, dir) => { const r = routeById.get(rid), d = r && r.dirs.find((x) => x.dir === dir); return d ? d.shape : null; },
     bucket: () => nowBucket(),
-    nextPoll: () => ({ at: nextPollAt, every: pollEvery }), _predict: predict, _features: features };
+    nextPoll: () => ({ at: nextPollAt, every: pollEvery }), recent: (id) => recent.get(id), _predict: predict, _features: features };
 })();

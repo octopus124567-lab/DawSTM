@@ -3,6 +3,11 @@
 //
 //   GET /vehicles  -> GTFS-realtime vehicle positions   (shared copy kept until STM publishes the next one,
 //                     ~every 20 s; fetched again right after, so phones timed to it get positions while fresh)
+//                     header X-Next-Feed: seconds until STM's next copy is due, so a phone just opened checks on time
+//                     ?after=<feed timestamp>&wait=<s, max 16>: if the copy here is no newer than `after`, hold the
+//                     request until STM publishes the next one (checking STM every 2 s for everyone waiting), so the
+//                     app gets each copy within ~2 s of it coming out, with one request per copy
+//   GET /recent    -> each bus's last few reports (JSON), so the app's motion model has a history from the start
 //   GET /trips     -> GTFS-realtime trip updates         (shared copy kept 60 s)
 //   GET /alerts    -> STM service-status messages (i3)   (shared copy kept 120 s)
 //   GET /geocode?q=…&lang=fr|en -> address search (Photon, OpenStreetMap data), answers kept 1 day.
@@ -92,16 +97,81 @@ function feedTime(body) {
   } catch (e) { /* unreadable: fall back to the fixed ttl */ }
   return 0;
 }
-// STM's rhythm, learned from when each new copy was first fetched: the usual gap between copies (about 20-22 s;
-// how long after its own timestamp a copy appears drifts between 3 and 11 s, so the timestamp isn't used).
-const rhythm = { ts: 0, seen: 0, gaps: [] };
+// STM's rhythm, learned from when each new copy was first fetched. Measured: a new copy every ~22 s, each a
+// little later after its own timestamp (from ~2 s up to ~11-12 s), then one comes ~11 s after the last and the
+// delay starts over (every 5-6 copies). So the next copy is expected 22 s after the last, or, when the delay is
+// near its top, as early as "timestamp + 20 s + the smallest delay seen".
+const rhythm = { ts: 0, seen: 0, gaps: [], lags: [], steps: [] };
 const median = (a) => { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
 function learn(ts) {
   if (!ts || ts <= rhythm.ts) return;
   const t = Date.now() / 1000;
-  if (rhythm.ts && ts - rhythm.ts <= 30) rhythm.gaps.push(t - rhythm.seen);
-  if (rhythm.gaps.length > 9) rhythm.gaps.shift();
+  if (rhythm.ts && ts - rhythm.ts <= 30) { rhythm.gaps.push(t - rhythm.seen); rhythm.steps.push(ts - rhythm.ts); }
+  rhythm.lags.push(t - ts);
+  for (const a of [rhythm.gaps, rhythm.steps, rhythm.lags]) if (a.length > 15) a.shift();
   rhythm.ts = ts; rhythm.seen = t;
+}
+function period() { return Math.min(40, Math.max(10, rhythm.gaps.length ? median(rhythm.gaps) : 20)); }
+// when (s) the next copy is due, or 0 while the rhythm isn't known yet
+function due() {
+  if (rhythm.gaps.length < 2) return 0;
+  const p = period(), regular = rhythm.seen + p, L = rhythm.lags;
+  if (L.length < 6) return regular;
+  const lo = Math.min(...L), hi = Math.max(...L), step = median(rhythm.steps) || 20;
+  return L[L.length - 1] >= hi - 3 ? Math.min(regular, rhythm.ts + step + lo) : regular;
+}
+// seconds until the next copy is due, or null while the rhythm isn't known yet
+function nextIn() {
+  const d0 = due();
+  if (!d0) return null;
+  let d = d0 - Date.now() / 1000;
+  while (d < -3) d += period();
+  return Math.round(Math.max(0, d) * 10) / 10;
+}
+// each bus's last 3 reports, from the copies this Worker has fetched: vehicle id -> [[ts, lat, lon, speed, trip], ...]
+const recent = new Map();
+function remember(body) {
+  const b = new Uint8Array(body), dv = new DataView(body), td = new TextDecoder();
+  const varint = (p) => { let r = 0, m = 1, c; do { c = b[p++]; r += (c & 127) * m; m *= 128; } while (c & 128); return [r, p]; };
+  const each = (p, end, cb) => {
+    while (p < end) {
+      let tag; [tag, p] = varint(p);
+      const f = Math.floor(tag / 8), wt = tag & 7;
+      if (wt === 0) { let v; [v, p] = varint(p); cb(f, v); }
+      else if (wt === 2) { let n; [n, p] = varint(p); cb(f, p, p + n); p += n; }
+      else if (wt === 5) { cb(f, p); p += 4; }
+      else if (wt === 1) { cb(f, p); p += 8; }
+      else return;
+    }
+  };
+  const now = Date.now() / 1000;
+  try {
+    each(0, b.length, (f, a, z) => {
+      if (f !== 2) return;                                     // FeedMessage.entity
+      let eid = "", id = "", trip = "", lat = 0, lon = 0, spd = 0, ts = 0, ok = false;
+      each(a, z, (f2, a2, z2) => {
+        if (f2 === 1) eid = td.decode(b.subarray(a2, z2));
+        if (f2 !== 4) return;                                  // FeedEntity.vehicle
+        ok = true;
+        each(a2, z2, (f3, a3, z3) => {
+          if (f3 === 1) each(a3, z3, (f4, a4, z4) => { if (f4 === 1) trip = td.decode(b.subarray(a4, z4)); });
+          else if (f3 === 2) each(a3, z3, (f4, a4) => {
+            if (f4 === 1) lat = dv.getFloat32(a4, true); else if (f4 === 2) lon = dv.getFloat32(a4, true); else if (f4 === 5) spd = dv.getFloat32(a4, true);
+          });
+          else if (f3 === 5) ts = a3;
+          else if (f3 === 8) each(a3, z3, (f4, a4, z4) => { if (f4 === 1) id = td.decode(b.subarray(a4, z4)); });
+        });
+      });
+      id = id || eid;
+      if (!ok || !id || !trip || !ts) return;
+      const h = recent.get(id) || [];
+      if (h.length && h[h.length - 1][0] >= ts) return;
+      h.push([ts, Math.round(lat * 1e5) / 1e5, Math.round(lon * 1e5) / 1e5, Math.round(spd * 10) / 10, trip]);
+      if (h.length > 3) h.shift();
+      recent.set(id, h);
+    });
+  } catch (e) { return; }
+  for (const [id, h] of recent) if (now - h[h.length - 1][0] > 600) recent.delete(id);
 }
 // is this copy still the newest STM can give?
 function current(have, feed) {
@@ -111,8 +181,7 @@ function current(have, feed) {
   if (age < 2) return true;     // just fetched: never ask STM more than once every 2 s
   if (age > 30) return false;
   if (have.ts < rhythm.ts) return false;
-  const period = Math.min(40, Math.max(10, rhythm.gaps.length ? median(rhythm.gaps) : 20));
-  return Date.now() / 1000 < rhythm.seen + period - 3;   // from a few seconds before the next is due, look again (a
+  return Date.now() / 1000 < (due() || rhythm.seen + period()) - 3;   // from a few seconds before the next is due, look again (a
   // check that is never early would not notice the copies drifting earlier)
 }
 
@@ -120,16 +189,16 @@ async function refresh(path, feed, env) {
   const r = await fetch(feed.url, { headers: { apiKey: env.STM_KEY }, cf: { cacheTtl: 0 } });
   const body = await r.arrayBuffer();
   const copy = { body, status: r.status, at: Date.now(), ts: r.ok && feed.sync ? feedTime(body) : 0 };
-  if (copy.ts) learn(copy.ts);
+  if (copy.ts && copy.ts > rhythm.ts) { learn(copy.ts); remember(body); }
   // keep the last GOOD copy for outages; remember errors only briefly
   if (r.ok || !copies.get(path)?.ok) copies.set(path, { ...copy, ok: r.ok });
   return { ...copy, ok: r.ok };
 }
 
-async function getFeed(path, feed, env) {
+async function getFeed(path, feed, env, eager = false) {
   const have = copies.get(path);
   const age = have ? (Date.now() - have.at) / 1000 : Infinity;
-  if (have && current(have, feed)) return { ...have, age };
+  if (have && (eager ? age < 2 : current(have, feed))) return { ...have, age };
   if (!pending.has(path)) {
     pending.set(path, refresh(path, feed, env).finally(() => pending.delete(path)));
   }
@@ -147,7 +216,7 @@ export default {
   async fetch(req, env) {
     const origin = allowedOrigin(req, env);
     const cors = { ...SAFE, ...(origin ? { "Access-Control-Allow-Origin": origin, "Vary": "Origin",
-      "Access-Control-Expose-Headers": "X-Feed-Age" } : {}) };
+      "Access-Control-Expose-Headers": "X-Feed-Age, X-Next-Feed" } : {}) };
     if (req.method === "OPTIONS") {
       return new Response(null, { status: origin ? 204 : 403, headers: { ...cors,
         "Access-Control-Allow-Methods": "GET", "Access-Control-Max-Age": "86400" } });
@@ -170,6 +239,14 @@ export default {
         return new Response('{"features":[]}', { status: 502, headers: { ...cors, "content-type": "application/json" } });
       }
     }
+    if (path === "/recent") {
+      if (!origin) return new Response("Forbidden\n", { status: 403, headers: SAFE });
+      if (limited(req.headers.get("CF-Connecting-IP") || "?")) {
+        return new Response("Too many requests\n", { status: 429, headers: { ...cors, "Retry-After": "30" } });
+      }
+      return new Response(JSON.stringify({ t: Math.round(Date.now() / 1000), v: Object.fromEntries(recent) }),
+        { headers: { ...cors, "content-type": "application/json", "cache-control": "no-store" } });
+    }
     const feed = FEEDS[path];
     if (!feed) return new Response("Not found\n", { status: 404, headers: cors });
     if (req.method !== "GET") return new Response("Method not allowed\n", { status: 405, headers: cors });
@@ -180,9 +257,20 @@ export default {
     }
     if (!env.STM_KEY) return new Response("Relay has no STM key configured\n", { status: 503, headers: cors });
     try {
-      const f = await getFeed(path, feed, env);
+      let f = await getFeed(path, feed, env);
+      const q = new URL(req.url).searchParams, after = Number(q.get("after")) || 0, wait = Math.min(16, Number(q.get("wait")) || 0);
+      if (feed.sync && after && wait) {
+        const end = Date.now() + wait * 1000;
+        while ((f.ts || 0) <= after && Date.now() < end) {
+          const age = Date.now() - (copies.get(path)?.at || 0);
+          await new Promise((r) => setTimeout(r, Math.max(50, Math.min(2000 - age, end - Date.now()))));
+          if (Date.now() >= end) break;
+          f = await getFeed(path, feed, env, true);
+        }
+      }
       return new Response(f.body, { status: f.status, headers: { ...cors,
-        "content-type": feed.type, "cache-control": "no-store", "X-Feed-Age": String(Math.round(f.age)) } });
+        "content-type": feed.type, "cache-control": "no-store", "X-Feed-Age": String(Math.round(f.age)),
+        ...(feed.sync && nextIn() != null ? { "X-Next-Feed": String(nextIn()) } : {}) } });
     } catch (e) {
       return new Response("STM feed unreachable\n", { status: 502, headers: cors });
     }

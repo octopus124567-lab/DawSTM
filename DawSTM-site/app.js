@@ -1743,6 +1743,13 @@ function motionUpdate(v, T) {
       // worked out over the next frames (a few ms each), not all at once when 200 reports land together
       if (pr && NET && netWanted(v)) NetQ.push([v.id, m, sh, pr, ROAD && ROAD.get(key), s, v.spd || 0, tRep, b]);
       const hl = Hist.get(v.id) || [];
+      if (!hl.length && Engine.recent) {   // just opened: start from the reports the relay saw before
+        for (const [ts, lat, lon, spd, trip] of Engine.recent(v.id) || []) {
+          if (trip !== v.trip_id || ts * 1000 > tRep - 1000 || tRep - ts * 1000 > 300000) continue;
+          const [s1, d1] = onShape(sh, lon * KX, lat * KY);
+          if (d1 < 70) hl.push({ t: ts * 1000, s: Math.min(s, Math.max(s1, hl.length ? hl[hl.length - 1].s : s1)), v: spd, trip, sh });
+        }
+      }
       if (!hl.length || hl[hl.length - 1].trip !== v.trip_id || hl[hl.length - 1].sh !== sh) hl.length = 0;
       if (!hl.length || hl[hl.length - 1].t < tRep - 1000) hl.push({ t: tRep, s: Math.max(s, hl.length ? hl[hl.length - 1].s : s), v: v.spd || 0, trip: v.trip_id, sh });
       while (hl.length > 6) hl.shift();
