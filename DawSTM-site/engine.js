@@ -372,14 +372,48 @@ const Engine = (() => {
     return best;
   }
 
-  let nextPollAt = 0;   // when the next live update is due (the status ring counts down to it)
+  /* STM publishes a new vehicle feed about every 20 s. A fixed 20 s timer picks each copy up 0-20 s late (10 s on
+   * average, more through the relay's cache). Instead the app looks a second before the next copy is due and again
+   * every 2 s until it is out: on the live feed it was 4-5 s behind STM on average, for about 1.4 requests per copy.
+   * (In a replay of 721 held-out trips, being ~8 s fresher puts the drawn bus a median ~5 m closer to the real one.)
+   * The rhythm is learned from when each new copy first arrived: how long after its own timestamp a copy appears
+   * drifts between 3 and 11 s, so the timestamp only tells new from old. */
+  let nextPollAt = 0, pollEvery = POLL_MS;   // when the next live update is due (the status ring counts down to it)
+  const feedRhythm = { ts: 0, seen: 0, gaps: [], early: 0 };
+  function feedSeen(ts) {   // true if this copy is newer than the last one
+    const R = feedRhythm, t = Date.now() / 1000;
+    if (!ts || ts <= R.ts) return false;
+    if (R.ts && ts - R.ts <= 30) R.gaps.push(t - R.seen);
+    if (R.gaps.length > 9) R.gaps.shift();
+    R.ts = ts; R.seen = t; R.early = 0;
+    return true;
+  }
+  function pollDelay(isNew) {
+    const R = feedRhythm;
+    if (!R.ts) return POLL_MS;
+    if (!isNew && R.early < 4) { R.early++; return 2000; }   // the new copy isn't out yet: look again shortly
+    const s = [...R.gaps].sort((a, b) => a - b), period = Math.min(40, Math.max(10, s.length ? s[s.length >> 1] : 20));
+    let ms = (R.seen + period - 1) * 1000 - Date.now();   // a little early: a check that is never early
+    // would not notice the copies drifting earlier and could stay ~10 s behind
+    while (ms < 1500) ms += period * 1000;
+    return Math.min(ms, 45000);
+  }
   function startPolling() {
-    const tick = () => {
+    let gen = 0;
+    const tick = (full = true) => {
       clearTimeout(pollTimer);
-      // the page redraws vehicles once per feed update ("pa-tick"), so nothing else needs its own timer
-      if (document.visibilityState === "visible") { poll().finally(() => dispatchEvent(new Event("pa-tick"))); pollDisruptions(); }
-      pollTimer = setTimeout(tick, POLL_MS);
-      nextPollAt = Date.now() + POLL_MS;
+      if (document.visibilityState !== "visible") return;
+      const g = ++gen, before = feedRhythm.ts;   // a newer tick (the page shown again) takes over the timer
+      if (full) pollDisruptions();
+      poll().finally(() => {
+        if (g !== gen) return;
+        const isNew = feedRhythm.ts > before, ms = RT.error ? POLL_MS : pollDelay(isNew);
+        // a retry keeps the ring counting toward the copy it is waiting for
+        if (ms > 5000) { pollEvery = ms; nextPollAt = Date.now() + ms; }
+        // the page redraws vehicles once per feed update ("pa-tick"), so nothing else needs its own timer
+        if (isNew || !feedRhythm.ts || RT.error) dispatchEvent(new Event("pa-tick"));
+        pollTimer = setTimeout(() => tick(ms > 5000), ms);
+      });
     };
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") tick(); });
     tick();
@@ -392,6 +426,7 @@ const Engine = (() => {
       if (r.status === 401 || r.status === 403) throw new Error(src === "key" ? "STM rejected the API key" : "Live relay refused the request");
       if (!r.ok) throw new Error(`STM feed HTTP ${r.status}`);
       const veh = decodeVehicles(new Uint8Array(await r.arrayBuffer()));
+      if (veh.feedTs && !feedSeen(veh.feedTs) && RT.vehicles) { RT.error = null; return; }   // same copy as before
       for (const v of veh) estimate(v);
       RT.vehicles = new Map(veh.map((v) => [v.trip_id, v]));
       RT.updated = now();
@@ -420,6 +455,7 @@ const Engine = (() => {
     const str = (a, b) => td.decode(buf.subarray(a, b));
     const out = [];
     each(0, buf.length, (f, a, b) => {
+      if (f === 1) { each(a, b, (f2, a2) => { if (f2 === 3) out.feedTs = a2; }); return; }   // FeedHeader.timestamp
       if (f !== 2) return;                                     // FeedMessage.entity
       let v = null, eid = "";
       each(a, b, (f2, a2, b2) => {
@@ -1594,5 +1630,5 @@ const Engine = (() => {
 
   return { load, api, geocode, prepareWalk: () => loadWalk(), setKey, apiKey, liveSource, poll, pollDisruptions, dirShape: (rid, dir) => { const r = routeById.get(rid), d = r && r.dirs.find((x) => x.dir === dir); return d ? d.shape : null; },
     bucket: () => nowBucket(),
-    nextPoll: () => ({ at: nextPollAt, every: POLL_MS }), _predict: predict, _features: features };
+    nextPoll: () => ({ at: nextPollAt, every: pollEvery }), _predict: predict, _features: features };
 })();

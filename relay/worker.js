@@ -1,7 +1,8 @@
 // Prochain Arrêt relay: a Cloudflare Worker that fetches the STM live feeds with ONE key
 // (stored as the secret STM_KEY, never sent to phones) and hands the same bytes to every user.
 //
-//   GET /vehicles  -> GTFS-realtime vehicle positions   (shared copy kept 15 s)
+//   GET /vehicles  -> GTFS-realtime vehicle positions   (shared copy kept until STM publishes the next one,
+//                     ~every 20 s; fetched again right after, so phones timed to it get positions while fresh)
 //   GET /trips     -> GTFS-realtime trip updates         (shared copy kept 60 s)
 //   GET /alerts    -> STM service-status messages (i3)   (shared copy kept 120 s)
 //   GET /geocode?q=…&lang=fr|en -> address search (Photon, OpenStreetMap data), answers kept 1 day.
@@ -11,7 +12,7 @@
 // Cloudflare location. If STM is briefly down, the last good copy (up to 10 min old) is served.
 
 const FEEDS = {
-  "/vehicles": { url: "https://api.stm.info/pub/od/gtfs-rt/ic/v2/vehiclePositions", ttl: 15, type: "application/x-protobuf" },
+  "/vehicles": { url: "https://api.stm.info/pub/od/gtfs-rt/ic/v2/vehiclePositions", ttl: 15, type: "application/x-protobuf", sync: true },
   "/trips": { url: "https://api.stm.info/pub/od/gtfs-rt/ic/v2/tripUpdates", ttl: 60, type: "application/x-protobuf" },
   "/alerts": { url: "https://api.stm.info/pub/od/i3/v2/messages/etatservice", ttl: 120, type: "application/json" },
 };
@@ -69,10 +70,57 @@ function allowedOrigin(req, env) {
   return list.includes(origin) ? origin : null;
 }
 
+// When STM publishes: the GTFS-realtime header's timestamp (s), or 0 if it can't be read.
+function feedTime(body) {
+  const b = new Uint8Array(body);
+  let p = 0;
+  const varint = () => { let r = 0, m = 1, c; do { c = b[p++]; r += (c & 127) * m; m *= 128; } while (c & 128 && p < b.length); return r; };
+  try {
+    while (p < b.length) {
+      const tag = varint(), f = Math.floor(tag / 8), wt = tag & 7;
+      if (wt !== 2) return 0;
+      const n = varint(), end = p + n;
+      if (f !== 1) { p = end; continue; }                // FeedMessage.header
+      while (p < end) {
+        const t2 = varint();
+        if ((t2 & 7) === 0) { const v = varint(); if (t2 >> 3 === 3) return v; }   // FeedHeader.timestamp
+        else if ((t2 & 7) === 2) { const n2 = varint(); p += n2; }
+        else return 0;
+      }
+      return 0;
+    }
+  } catch (e) { /* unreadable: fall back to the fixed ttl */ }
+  return 0;
+}
+// STM's rhythm, learned from when each new copy was first fetched: the usual gap between copies (about 20-22 s;
+// how long after its own timestamp a copy appears drifts between 3 and 11 s, so the timestamp isn't used).
+const rhythm = { ts: 0, seen: 0, gaps: [] };
+const median = (a) => { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
+function learn(ts) {
+  if (!ts || ts <= rhythm.ts) return;
+  const t = Date.now() / 1000;
+  if (rhythm.ts && ts - rhythm.ts <= 30) rhythm.gaps.push(t - rhythm.seen);
+  if (rhythm.gaps.length > 9) rhythm.gaps.shift();
+  rhythm.ts = ts; rhythm.seen = t;
+}
+// is this copy still the newest STM can give?
+function current(have, feed) {
+  const age = (Date.now() - have.at) / 1000;
+  if (!have.ok) return age < 10;
+  if (!feed.sync || !have.ts) return age < feed.ttl;
+  if (age < 2) return true;     // just fetched: never ask STM more than once every 2 s
+  if (age > 30) return false;
+  if (have.ts < rhythm.ts) return false;
+  const period = Math.min(40, Math.max(10, rhythm.gaps.length ? median(rhythm.gaps) : 20));
+  return Date.now() / 1000 < rhythm.seen + period - 3;   // from a few seconds before the next is due, look again (a
+  // check that is never early would not notice the copies drifting earlier)
+}
+
 async function refresh(path, feed, env) {
   const r = await fetch(feed.url, { headers: { apiKey: env.STM_KEY }, cf: { cacheTtl: 0 } });
   const body = await r.arrayBuffer();
-  const copy = { body, status: r.status, at: Date.now() };
+  const copy = { body, status: r.status, at: Date.now(), ts: r.ok && feed.sync ? feedTime(body) : 0 };
+  if (copy.ts) learn(copy.ts);
   // keep the last GOOD copy for outages; remember errors only briefly
   if (r.ok || !copies.get(path)?.ok) copies.set(path, { ...copy, ok: r.ok });
   return { ...copy, ok: r.ok };
@@ -81,7 +129,7 @@ async function refresh(path, feed, env) {
 async function getFeed(path, feed, env) {
   const have = copies.get(path);
   const age = have ? (Date.now() - have.at) / 1000 : Infinity;
-  if (have && age < (have.ok ? feed.ttl : 10)) return { ...have, age };
+  if (have && current(have, feed)) return { ...have, age };
   if (!pending.has(path)) {
     pending.set(path, refresh(path, feed, env).finally(() => pending.delete(path)));
   }
