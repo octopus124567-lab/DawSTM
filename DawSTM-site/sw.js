@@ -1,16 +1,17 @@
 // Prochain Arrêt service worker: keeps the app + timetable on the phone so it opens
 // instantly and works without signal (live positions need a connection).
 // Bump VERSION whenever you upload new files.
-const VERSION = "pa-2026-12-11c";
+const VERSION = "pa-2026-12-13a";
 // The timetable (about 8 MB) lives in its own cache so app updates don't download it again.
 // Bump DATA only when the files in data/ are rebuilt (new GTFS).
 const DATA = "data-2026-12-06";
-const DATA_FILES = ["data/static.json", "data/timetable.bin", "data/model.json", "data/segtimes.bin", "data/motion.bin", "data/motion-net.bin", "data/motion-road.bin"];
-const SHELL = ["./", "index.html", "legal.html", "boot.js", "styles.css", "engine.js", "app.js", "manifest.webmanifest",
+const DATA_FILES = ["data/static.json", "data/timetable.bin", "data/model.json", "data/segtimes.bin", "data/motion.bin", "data/motion-net3.bin", "data/motion-road.bin"];
+const SHELL = ["./", "index.html", "legal.html", "boot.js", "styles.css", "engine.js", "app.js", "net-worker.js", "manifest.webmanifest",
   "icons/pa-icon-192.png", "icons/pa-apple-touch-icon.png", "icons/logo.svg", "icons/favicon-64.png",
   "https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css", "https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"];
 const TILES = "tiles-v1";   // map tiles survive app updates
 const WALK = "walk-v1";     // the walking network (a few MB) too: downloaded once, replaced only when it changes
+const SPOTS = "spots-v3";   // the motion network's per-line spot tables (data/loc/), kept as each line is first needed
 
 self.addEventListener("install", (e) => {
   // cache: "reload" skips the phone's HTTP cache (GitHub Pages keeps files 10 min), so a new
@@ -27,7 +28,7 @@ self.addEventListener("install", (e) => {
 });
 self.addEventListener("activate", (e) => {
   e.waitUntil(caches.keys()
-    .then((ks) => Promise.all(ks.filter((k) => ![VERSION, DATA, TILES, WALK].includes(k)).map((k) => caches.delete(k))))   // also clears old DawSTM caches
+    .then((ks) => Promise.all(ks.filter((k) => ![VERSION, DATA, TILES, WALK, SPOTS].includes(k)).map((k) => caches.delete(k))))   // also clears old DawSTM caches
     .then(() => self.clients.claim()));
 });
 self.addEventListener("fetch", (e) => {
@@ -51,6 +52,16 @@ self.addEventListener("fetch", (e) => {
       if (hit) return hit;
       const r = await fetch(e.request);
       if (r.ok) { for (const k of await c.keys()) await c.delete(k); await c.put(e.request, r.clone()); }
+      return r;
+    }));
+    return;
+  }
+  if (url.pathname.includes("/data/loc/")) {
+    e.respondWith(caches.open(SPOTS).then(async (c) => {
+      const hit = await c.match(e.request);
+      if (hit) return hit;
+      const r = await fetch(e.request);
+      if (r.ok) await c.put(e.request, r.clone());
       return r;
     }));
     return;

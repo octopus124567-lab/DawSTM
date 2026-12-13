@@ -669,6 +669,13 @@ const Engine = (() => {
       // for moving the bus between reports: its speed when it reported, and how fast buses usually go here now
       spd: v.status === 1 && v.speed < 1 ? 0 : Math.min(20, Math.max(0, v.speed || 0)), typ: typSpeed(v) };
   }
+  // hour (with minutes) and day of week (Mon = 0) at a time, for the motion network; worked out once a minute
+  let clockMin = -1, clockV = null;
+  function clock(t) {
+    const mi = Math.floor(t / 60);
+    if (mi !== clockMin) { const p = parts(mi * 60); clockV = { h: p.h + p.mi / 60, dow: p.dow }; clockMin = mi; }
+    return clockV;
+  }
   let bucketAt = 0, bucketV = 0;   // the time-of-day bucket, worked out once a minute (formatting dates is slow)
   function nowBucket() {
     const t = now();
@@ -1651,6 +1658,6 @@ const Engine = (() => {
   }
 
   return { load, api, geocode, prepareWalk: () => loadWalk(), setKey, apiKey, liveSource, poll, pollDisruptions, dirShape: (rid, dir) => { const r = routeById.get(rid), d = r && r.dirs.find((x) => x.dir === dir); return d ? d.shape : null; },
-    bucket: () => nowBucket(),
+    bucket: () => nowBucket(), clock,
     nextPoll: () => ({ at: nextPollAt, every: pollEvery }), recent: (id) => recent.get(id), _predict: predict, _features: features };
 })();

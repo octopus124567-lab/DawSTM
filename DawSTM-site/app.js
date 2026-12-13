@@ -1519,39 +1519,42 @@ async function loadProfiles() {
     let o = 8;
     for (let i = 0; i < n; i++, o += 18) heads.push([dv.getUint32(o, true), dv.getUint8(o + 4), dv.getUint16(o + 6, true), new Uint8Array(buf, o + 8, 10)]);
     const P = new Map();
+    let off = 0, si = 0;   // where each line's 25 m pieces sit among all lines' (for the network's location code)
     for (const [route, dir, nb, ratio] of heads) {
       const T = new Uint8Array(buf, o, nb); o += nb;
       const TM = new Uint8Array(buf, o, nb); o += nb;
       const R = new Uint8Array(buf, o, nb); o += nb;
-      P.set(route + "|" + dir, { nb, T, TM, R, ratio });
+      P.set(route + "|" + dir, { nb, T, TM, R, ratio, off, si });
+      off += nb; si++;
     }
     PROF = P;
   } catch (e) { console.warn("motion profiles", e); }
   try { [NET, ROAD] = await Promise.all([loadNet(), loadRoad()]); } catch (e) { console.warn("motion network", e); }
 }
-/* ---- the motion network (research/motion2_final.py, data/motion-net.bin): from the report, the bus's last
- * three reports, the stops / lights / stop signs ahead (data/motion-road.bin) and the profile, it corrects
- * the profile's guess of how far the bus goes in the next 8-45 s. Held-out days, buses en route, 20 s after a
- * report: median error 10 m (profile alone 14 m), worst 10% 70 m (105 m). */
+/* ---- the motion network, v3 (research/motion3_*.py, data/motion-net3.bin): corrects the profile's guess of how far
+ * the bus goes in the next 8-45 s, from: the report and the bus's last 6 reports; the buses just ahead and behind on
+ * its line; the next 3 stops / lights / stop signs (data/motion-road.bin); the profile for every 25 m from 100 m back
+ * to 600 m ahead; what buses really did next at this spot at this time of day on other days (data/loc/, one file per
+ * line, fetched when needed); a learned code per 100 m and per line; time of day. */
 let NET = null, ROAD = null;
-const f16 = (h) => { const s = h & 0x8000 ? -1 : 1, e = (h >> 10) & 31, f = h & 1023;
-  return e === 0 ? s * f * 2 ** -24 : e === 31 ? (f ? NaN : s * Infinity) : s * (1 + f / 1024) * 2 ** (e - 15); };
+const F16 = new Float32Array(65536);
+for (let h = 0; h < 65536; h++) { const s = h & 0x8000 ? -1 : 1, e = (h >> 10) & 31, f = h & 1023;
+  F16[h] = e === 0 ? s * f * 2 ** -24 : e === 31 ? (f ? NaN : s * Infinity) : s * (1 + f / 1024) * 2 ** (e - 15); }
+let NetWorker = null;
 async function loadNet() {
-  const buf = await (await fetch("data/motion-net.bin")).arrayBuffer(), dv = new DataView(buf);
-  if (new TextDecoder().decode(new Uint8Array(buf, 0, 4)) !== "PANN") return null;
-  const nIn = dv.getUint16(6, true), nL = dv.getUint16(8, true);
-  let o = 10;
-  const mu = new Float32Array(buf.slice(o, o + 4 * nIn)); o += 4 * nIn;
-  const sd = new Float32Array(buf.slice(o, o + 4 * nIn)); o += 4 * nIn;
-  const layers = [];
-  for (let l = 0; l < nL; l++) {
-    const out = dv.getUint16(o, true), inp = dv.getUint16(o + 2, true); o += 4;
-    const W = new Float32Array(out * inp), b = new Float32Array(out);
-    for (let i = 0; i < out * inp; i++, o += 2) W[i] = f16(dv.getUint16(o, true));
-    for (let i = 0; i < out; i++, o += 2) b[i] = f16(dv.getUint16(o, true));
-    layers.push({ out, inp, W, b });
-  }
-  return { nIn, mu, sd, layers };
+  if (typeof Worker === "undefined") return null;
+  const buf = await (await fetch("data/motion-net3.bin")).arrayBuffer(), dv = new DataView(buf);
+  if (new TextDecoder().decode(new Uint8Array(buf, 0, 4)) !== "PAN3") return null;
+  const n = dv.getUint32(4, true), H = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8, n)));
+  let o = 8 + n;
+  for (const [out, inp] of H.layers) o += 2 * (out * inp + out);   // the layers: read by the worker
+  const h16 = (cnt) => { const a = new Float32Array(cnt); for (let i = 0; i < cnt; i++, o += 2) a[i] = F16[dv.getUint16(o, true)]; return a; };
+  H.E = H.emb[0] ? h16(H.emb[0] * H.emb[1]) : null;
+  H.SE = H.semb[0] ? h16(H.semb[0] * H.semb[1]) : null;
+  H.nF = H.inputs.length; H.nIn = H.layers[0][1];
+  NetWorker = new Worker("net-worker.js");
+  NetWorker.onmessage = (e) => netDone(e.data);
+  return H;
 }
 async function loadRoad() {
   const buf = await (await fetch("data/motion-road.bin")).arrayBuffer(), dv = new DataView(buf);
@@ -1565,20 +1568,17 @@ async function loadRoad() {
   }
   return M;
 }
-function netRun(x) {
-  let h = new Float32Array(NET.nIn);
-  for (let i = 0; i < NET.nIn; i++) h[i] = (x[i] - NET.mu[i]) / NET.sd[i];
-  NET.layers.forEach((L, li) => {
-    const y = new Float32Array(L.out);
-    for (let r = 0; r < L.out; r++) {
-      let acc = L.b[r];
-      const w = r * L.inp;
-      for (let c = 0; c < L.inp; c++) acc += L.W[w + c] * h[c];
-      y[r] = li < NET.layers.length - 1 && acc < 0 ? 0 : acc;
-    }
-    h = y;
-  });
-  return h[0];
+// spot tables, per line (route|dir): a Uint8Array once fetched, "wait" while fetching, null if unavailable
+const SPOT = new Map();
+function spotFor(key) {
+  if (SPOT.has(key)) { const s = SPOT.get(key); return s === "wait" ? null : s; }
+  if (typeof DecompressionStream === "undefined") { SPOT.set(key, null); return null; }
+  SPOT.set(key, "wait");
+  fetch(`data/loc/${key.replace("|", "_")}.bin.gz`).then((r) => {
+    if (!r.ok) throw new Error(r.status);
+    return new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+  }).then((b) => SPOT.set(key, new Uint8Array(b))).catch(() => SPOT.set(key, null));
+  return null;
 }
 const firstAfter = (a, x) => { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] <= x) lo = m + 1; else hi = m; } return lo; };
 // asked only at the usual report gaps: in the recordings an odd gap (8 s, 30 s) mostly means the bus sent an
@@ -1596,38 +1596,107 @@ function netWanted(v) {
 }
 // the bus's reports on this trip and line, oldest first: { t (ms), s (m, never going back), v }
 const Hist = new Map();
-function netTrack(id, sh, pr, rd, s0, v0, tRep, b, prof) {
+// which buses are on each line (route|dir), for the buses ahead and behind
+const LineBuses = new Map();
+const SPOT_Q = [1 / 2.5, 1 / 2.5, 1 / 4, 250, 250, 1 / 2.5, 40, 40];
+const SPOT_N = ["D20", "D20_allday", "D40", "still20", "slow20", "sd20", "nA", "nB"];
+function netFeatures(id, key, sh, pr, rd, s0, v0, tRep, b) {
+  const F = {};
   const h = (Hist.get(id) || []).filter((x) => tRep - x.t < 300000 && x.t < tRep);
-  // a run: consecutive reports no more than 60 s apart
+  // a run: consecutive reports no more than 60 s apart; the app's history keeps the last 6
   let k = h.length;
   while (k > 0 && (k === h.length ? tRep : h[k].t) - h[k - 1].t <= 60000) k--;
-  const run = h.slice(k);
-  const sP = run.map((x) => Math.min(x.s, s0));
-  const has = run.length >= 3;
-  const nb = pr.nb, bi = (x) => Math.min(nb - 1, Math.max(0, Math.floor(x / PBIN))), rb = pr.ratio[b] / 64;
-  const tAt = (j) => pr.T[j] / 4 * rb, b0 = bi(s0);
-  const ptime = (L, mov) => { let t = 0; for (let j = b0; j <= bi(s0 + L); j++) t += mov ? Math.min(pr.TM[j] / 4, tAt(j)) : tAt(j); return t; };
-  // when it last moved (speed >= 2 m/s or 10 m on since the report before)
-  let lastMove = -1;
-  const all = run.concat([{ t: tRep, s: s0, v: v0 }]);
-  for (let i = 0; i < all.length; i++) if (all[i].v >= 2 || (i > 0 && all[i].s - all[i - 1].s > 10)) lastMove = all[i].t;
-  const nx = (a) => { const i = firstAfter(a, s0 + 2); return i < a.length ? Math.min(a[i] - s0, 400) : 400; };
-  const pv = (a) => { const i = firstAfter(a, s0 + 2) - 1; return i >= 0 ? Math.min(s0 - a[i], 400) : 400; };
-  const x = new Float32Array(NET.nIn);
-  const n = run.length;
-  x.set([v0, v0 < 1 ? 1 : 0,
-    has ? s0 - sP[n - 1] : 0, has ? (tRep - run[n - 1].t) / 1000 : 0, has ? s0 - sP[n - 2] : 0, has ? (tRep - run[n - 2].t) / 1000 : 0,
-    has ? s0 - sP[n - 3] : 0, has ? (tRep - run[n - 3].t) / 1000 : 0,
-    has ? (lastMove >= 0 ? Math.min(300, (tRep - lastMove) / 1000) : 300) : 0, has ? 1 : 0,
-    rd ? nx(rd.stops) : 400, rd ? nx(rd.lights) : 400, rd ? nx(rd.signs) : 400, rd ? pv(rd.stops) : 400,
-    ptime(50), ptime(100), ptime(200), ptime(400), pr.R[b0], ptime(50, true), s0 / Math.max(sh.len, 1)]);
-  // the network's distance at each horizon, never going back
-  const D = [0], Ht = [0];
-  for (const dt of NET_H) {
-    const p = prof[dt] - s0;
-    x[21] = dt; x[22] = p; x[23] = p / dt;
-    D.push(Math.max(D[D.length - 1], p + netRun(x))); Ht.push(dt);
+  const run = h.slice(k).slice(-6), n = run.length, has = n >= 3;
+  F.v0 = v0; F.stopped = v0 < 1 ? 1 : 0; F.has_hist = has ? 1 : 0; F.n_hist = has ? n : 0;
+  for (let j = 1; j <= 6; j++) {
+    const e = has && j <= n ? run[n - j] : null;
+    F["d" + j] = e ? s0 - Math.min(e.s, s0) : 0; F["t" + j] = e ? (tRep - e.t) / 1000 : 0; F["v" + j] = e ? e.v : 0;
   }
+  // time stopped and since it last stood still (the same reports)
+  const all = run.concat([{ t: tRep, s: s0, v: v0 }]);
+  let lastMove = -1, still = -1;
+  for (let i = 0; i < all.length; i++) {
+    const mv = all[i].v >= 2 || (i > 0 && all[i].s - all[i - 1].s > 10);
+    if (mv) lastMove = all[i].t;
+    if (all[i].v < 1 && !mv) still = i;
+  }
+  F.stop_for = has ? (lastMove >= 0 ? Math.min(300, (tRep - lastMove) / 1000) : 300) : 0;
+  F.since_stop_d = has ? (still >= 0 ? Math.min(s0 - all[still].s, 2000) : 2000) : 0;
+  F.since_stop_t = has ? (still >= 0 ? Math.min((tRep - all[still].t) / 1000, 600) : 600) : 0;
+  // buses ahead and behind on this line: each one's latest report no later than this one, within 60 s
+  let aG = 2000, a = null, bG = 2000, bb = null, nAhead = 0;
+  for (const oid of LineBuses.get(key) || []) {
+    if (oid === id) continue;
+    const oh = Hist.get(oid);
+    if (!oh || !oh.length || oh[oh.length - 1].sh !== sh) continue;
+    let j = oh.length - 1;
+    while (j >= 0 && oh[j].t > tRep) j--;
+    if (j < 0 || tRep - oh[j].t > 60000) continue;
+    const e = oh[j], g = e.s - s0;
+    const p = j > 0 && e.t - oh[j - 1].t <= 60000 ? oh[j - 1] : null;
+    const info = { e, d1: p ? e.s - p.s : 0, t1: p ? (e.t - p.t) / 1000 : 0 };
+    if (g > 0) { if (g <= 500) nAhead++; if (g < aG) { aG = g; a = info; } }
+    else if (-g < bG) { bG = -g; bb = info; }
+  }
+  F.a_ok = a ? 1 : 0; F.a_gap = a ? aG : 2000; F.a_age = a ? (tRep - a.e.t) / 1000 : 60; F.a_v = a ? a.e.v : 0;
+  F.a_d1 = a ? a.d1 : 0; F.a_t1 = a ? a.t1 : 0;
+  F.b_ok = bb ? 1 : 0; F.b_gap = bb ? bG : 2000; F.b_age = bb ? (tRep - bb.e.t) / 1000 : 60; F.b_v = bb ? bb.e.v : 0;
+  F.n_ahead = nAhead;
+  // stops, lights, stop signs: the next three and the last one passed (capped at 600 m)
+  for (const [nm, arr] of [["stop", rd && rd.stops], ["light", rd && rd.lights], ["sign", rd && rd.signs]]) {
+    const i = arr ? firstAfter(arr, s0 + 2) : 0;
+    for (let q = 1; q <= 3; q++) F[`nx${q}_${nm}`] = arr && i + q - 1 < arr.length ? Math.min(arr[i + q - 1] - s0, 600) : 600;
+    F["pv_" + nm] = arr && i > 0 ? Math.min(s0 - arr[i - 1], 600) : 600;
+  }
+  // the profile
+  const nb = pr.nb, bi = (x) => Math.min(nb - 1, Math.max(0, Math.floor(x / PBIN))), rb = pr.ratio[b] / 64;
+  const tAt = (j) => pr.T[j] / 4 * rb, tmAt = (j) => Math.min(pr.TM[j] / 4, tAt(j)), b0 = bi(s0);
+  const ptime = (L, mov) => { let t = 0; for (let j = b0; j <= bi(s0 + L); j++) t += mov ? tmAt(j) : tAt(j); return t; };
+  F.pT_50 = ptime(50); F.pT_100 = ptime(100); F.pT_200 = ptime(200); F.pT_400 = ptime(400); F.pR = pr.R[b0]; F.pTM_50 = ptime(50, true);
+  F.frac = s0 / Math.max(sh.len, 1);
+  // time of day
+  const ck = Engine.clock(tRep / 1000);
+  F.hour_s = Math.sin(ck.h / 24 * 2 * Math.PI); F.hour_c = Math.cos(ck.h / 24 * 2 * Math.PI); F.weekend = ck.dow >= 5 ? 1 : 0;
+  for (let q = 0; q < 7; q++) F["dow" + q] = ck.dow === q ? 1 : 0;
+  // what buses did next at this spot: plain (moving / stopped) and fine (speed band / time stopped) tables
+  const sp = SPOT.get(key);
+  const stride = (NET.spot.plain ? 124 : 0) + (NET.spot.fine ? 434 : 0), base = 2 + b0 * stride;
+  const put = (pre, at, nSt, st) => {
+    const A = at + (st * 10 + b) * 6, B = at + nSt * 60 + st * 2;
+    const raw = [sp[A], sp[B], sp[A + 1], sp[A + 2], sp[A + 3], sp[A + 4], sp[A + 5], sp[B + 1]];
+    for (let q = 0; q < 8; q++) F[pre + SPOT_N[q]] = raw[q] / SPOT_Q[q];
+  };
+  if (NET.spot.plain) put("L_", base, 2, v0 < 1 ? 1 : 0);
+  if (NET.spot.fine) {
+    if (has) {
+      const sf = F.stop_for, st = v0 >= 1 ? (v0 < 5 ? 0 : v0 < 10 ? 1 : 2) : 3 + (sf < 10 ? 0 : sf < 30 ? 1 : sf < 60 ? 2 : 3);
+      put("L2_", base + (NET.spot.plain ? 124 : 0), 7, st);
+    } else for (const nm of SPOT_N) F["L2_" + nm] = 0;
+  }
+  // the input vector: named inputs (normalised), 3 per-horizon inputs (filled in later), profile window, codes
+  const x = new Float32Array(NET.nIn);
+  NET.inputs.forEach((nm, i) => { x[i] = Math.max(-60, Math.min(60, (F[nm] - NET.mu[i]) / NET.sd[i])); });
+  let o = NET.nF + 3;
+  if (NET.pwin) {
+    const l1 = (v) => Math.log1p(v) - 1.5, js = [];
+    for (let q = NET.pwin[0]; q < NET.pwin[1]; q++) js.push(Math.min(nb - 1, Math.max(0, b0 + q)));
+    for (const j of js) x[o++] = l1(tAt(j));
+    for (const j of js) x[o++] = l1(tmAt(j));
+    for (const j of js) x[o++] = l1(pr.R[j]);
+  }
+  if (NET.E) { const d = NET.emb[1], r = Math.floor((pr.off + b0) / NET.coarse) * d; for (let q = 0; q < d; q++) x[o++] = NET.E[r + q]; }
+  if (NET.SE) { const d = NET.semb[1], r = pr.si * d; for (let q = 0; q < d; q++) x[o++] = NET.SE[r + q]; }
+  return { x, F };
+}
+// the 3 per-horizon inputs (normalised): horizon, the profile's distance by then, its speed
+function netHz(s0, prof) {
+  return NET_H.map((dt) => { const p = prof[dt] - s0;
+    return [(dt - NET.rmu[0]) / NET.rsd[0], (p - NET.rmu[1]) / NET.rsd[1], (p / dt - NET.rmu[2]) / NET.rsd[2]]; });
+}
+// the path from the network's corrections at 20 s and 40 s (never going back)
+function netPath(sh, s0, v0, prof, ys) {
+  const D = [0], Ht = [0];
+  NET_H.forEach((dt, i) => { D.push(Math.max(D[D.length - 1], prof[dt] - s0 + ys[i])); Ht.push(dt); });
   D.push(D[2] + (D[2] - D[1]) / 4); Ht.push(45);
   // a smooth, never-reversing path through those points (monotone cubic), sampled every second
   const m = Ht.length, dl = [], tg = new Array(m).fill(0);
@@ -1741,7 +1810,7 @@ function motionUpdate(v, T) {
       // the network, for the buses worth the work: on screen when zoomed in (zoomed out it isn't visible)
       m.s0 = s; m.v0 = v.spd || 0; m.b = b; m.pr = pr;   // kept for checking predictions against the next report
       // worked out over the next frames (a few ms each), not all at once when 200 reports land together
-      if (pr && NET && netWanted(v)) NetQ.push([v.id, m, sh, pr, ROAD && ROAD.get(key), s, v.spd || 0, tRep, b]);
+      if (pr && NET && netWanted(v)) NetQ.push([v.id, key, m, sh, pr, ROAD && ROAD.get(key), s, v.spd || 0, tRep, b]);
       const hl = Hist.get(v.id) || [];
       if (!hl.length && Engine.recent) {   // just opened: start from the reports the relay saw before
         for (const [ts, lat, lon, spd, trip] of Engine.recent(v.id) || []) {
@@ -1750,10 +1819,13 @@ function motionUpdate(v, T) {
           if (d1 < 70) hl.push({ t: ts * 1000, s: Math.min(s, Math.max(s1, hl.length ? hl[hl.length - 1].s : s1)), v: spd, trip, sh });
         }
       }
-      if (!hl.length || hl[hl.length - 1].trip !== v.trip_id || hl[hl.length - 1].sh !== sh) hl.length = 0;
+      // a new run (as in training): another trip or line, or the bus now well behind an earlier report (a bad position)
+      if (!hl.length || hl[hl.length - 1].trip !== v.trip_id || hl[hl.length - 1].sh !== sh || s < hl[hl.length - 1].s - 40) hl.length = 0;
       if (!hl.length || hl[hl.length - 1].t < tRep - 1000) hl.push({ t: tRep, s: Math.max(s, hl.length ? hl[hl.length - 1].s : s), v: v.spd || 0, trip: v.trip_id, sh });
-      while (hl.length > 6) hl.shift();
+      while (hl.length > 7) hl.shift();
       Hist.set(v.id, hl);
+      if (!LineBuses.has(key)) LineBuses.set(key, new Set());
+      LineBuses.get(key).add(v.id);
     }
   }
   if (m.sh) {
@@ -1805,13 +1877,29 @@ function renderVehicles() {
   vehFrame(); vehSchedule();
 }
 // network paths waiting to be worked out; each replaces the profile's path without moving the bus on screen
-const NetQ = [];
+const NetQ = [], NetWait = new Map();
+let netSeq = 0;
 function netDrain() {
-  const t0 = performance.now();
+  const t0 = performance.now(), jobs = [];
   while (NetQ.length && performance.now() - t0 < 4) {
-    const [id, m, sh, pr, rd, s, v0, tRep, b] = NetQ.shift();
+    const [id, key, m, sh, pr, rd, s, v0, tRep, b] = NetQ.shift();
     if (Motion.get(id) !== m) continue;   // a newer report came in meanwhile
-    const tgt = m.pending || m, tr = netTrack(id, sh, pr, rd, s, v0, tRep, b, tgt.track);
+    if ((NET.spot.plain || NET.spot.fine) && !spotFor(key)) continue;   // its line's spot table isn't here yet: profile until the next report
+    const tgt = m.pending || m, { x } = netFeatures(id, key, sh, pr, rd, s, v0, tRep, b);
+    const k = ++netSeq;
+    NetWait.set(k, { id, m, sh, s, v0, prof: tgt.track });
+    jobs.push({ k, x, hz: netHz(s, tgt.track) });
+  }
+  if (jobs.length) NetWorker.postMessage(jobs);
+}
+// the worker's answers: each replaces the profile's path without moving the bus on screen
+function netDone(res) {
+  for (const { k, y } of res) {
+    const w = NetWait.get(k); NetWait.delete(k);
+    if (!w || Motion.get(w.id) !== w.m) continue;
+    const m = w.m, tgt = m.pending || m;
+    if (tgt.track !== w.prof) continue;
+    const tr = netPath(w.sh, w.s, w.v0, w.prof, y);
     if (m.sh) {
       const T = Date.now(), drawn = baseS(m, T) + m.corr * (1 - ease((T - m.tCorr) / 1000 / CORR_T));
       m.track = tr; m.corr = drawn - baseS(m, T); m.tCorr = T;

@@ -128,7 +128,7 @@ function nextIn() {
   while (d < -3) d += period();
   return Math.round(Math.max(0, d) * 10) / 10;
 }
-// each bus's last 3 reports, from the copies this Worker has fetched: vehicle id -> [[ts, lat, lon, speed, trip], ...]
+// each bus's last 6 reports, from the copies this Worker has fetched: vehicle id -> [[ts, lat, lon, speed, trip], ...]
 const recent = new Map();
 function remember(body) {
   const b = new Uint8Array(body), dv = new DataView(body), td = new TextDecoder();
@@ -167,7 +167,7 @@ function remember(body) {
       const h = recent.get(id) || [];
       if (h.length && h[h.length - 1][0] >= ts) return;
       h.push([ts, Math.round(lat * 1e5) / 1e5, Math.round(lon * 1e5) / 1e5, Math.round(spd * 10) / 10, trip]);
-      if (h.length > 3) h.shift();
+      if (h.length > 6) h.shift();   // the motion network uses up to 6 earlier reports
       recent.set(id, h);
     });
   } catch (e) { return; }
