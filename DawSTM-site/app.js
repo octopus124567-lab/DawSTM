@@ -158,12 +158,15 @@ const VEH_R = (m) => zcurve(["exponential", 1.5],
   9, ["*", 1.4, m, BS(0.5)], 11, ["*", 2.2, m, BS(0.5)], 12.5, ["*", 3.4, m, BS(0.5)], 13.5, ["*", 6, m, BS(0.72)],
   14.5, ["*", 10.5, m], 15.5, ["*", 12.5, m], 17, ["*", 13.5, m]);
 let netFade = 1;
-// every line in its own colour; zoomed right out the bus web gets thinner and fainter so the metro/REM lines read clearly
+// every line in its own colour; zoomed out every line fades to 20% (the bus web even less) so the map underneath
+// and the vehicles read clearly, and comes back as you zoom into a neighbourhood
+const NET_FAR = 0.2;
 function netPaint(bus) {
   const op = bus ? (Theme.dark ? 0.2 : 0.16) : Theme.dark ? 0.6 : 0.5;
   return {
     "line-width": bus ? zcurve(["linear"], 11.5, 0.8, 13.5, 1.2, 14.5, 1.6) : zcurve(["linear"], 11.5, 2.2, 13.5, 2.6, 14.5, 3),
-    "line-opacity": bus ? zcurve(["linear"], 11.5, op * 0.6 * netFade, 13.5, op * 0.8 * netFade, 14.5, op * netFade) : op * netFade,
+    "line-opacity": bus ? zcurve(["linear"], 11.5, Math.min(NET_FAR, op * 0.6) * netFade, 13.5, op * 0.8 * netFade, 14.5, op * netFade)
+      : zcurve(["linear"], 11.5, NET_FAR * netFade, 13.5, op * netFade),
   };
 }
 function setNetFade(on) {
