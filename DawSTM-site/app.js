@@ -700,7 +700,7 @@ function enableLocation() {
 }
 /* The location button: centres the map on you; pressed again once you're in view, it zooms out to the whole
  * island. Its arrow turns into a Montréal island while that second press is what it will do. */
-const CITY_PTS = [[45.40, -73.97], [45.70, -73.47]];
+const CITY_PTS = [[45.405, -73.965], [45.70, -73.48]];   // the island, end to end
 function atMe() {   // you are near the middle of the visible map, at street level
   if (!map || !state.gps) return false;
   const c = map.getContainer(), [t, b] = visPad(), p = map.project(lngLat(state.gps));
@@ -716,7 +716,10 @@ function locateIcon(city = atMe()) {
 $("#locate").onclick = () => {
   if (state.gpsState === "off") return enableLocation();
   if (state.gps && $("#locate").classList.contains("city")) {
-    flyBoundsVis(CITY_PTS, { padding: [20, 20], duration: 1.1, maxZoom: 13 });
+    // phone: the list slides down first, then the island fills the map
+    const low = PHONE.matches && state.sheet !== "low";
+    if (low) setSheet("low");
+    setTimeout(() => flyBoundsVis(CITY_PTS, { padding: [6, 6], duration: 1.1, maxZoom: 13 }), low ? 560 : 0);   // (after the map has finished resizing: a resize stops a flight)
     locateIcon(false);
     return;
   }
