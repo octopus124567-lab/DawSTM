@@ -56,9 +56,14 @@ async function geocode(url) {
   const key = lang + "|" + q.toLowerCase();
   const hit = geoCache.get(key);
   if (hit && Date.now() - hit.at < GEO_TTL) return { status: 200, body: hit.body };
-  const u = `${GEO_URL}?q=${encodeURIComponent(q)}&lang=${lang}&limit=7&lat=45.51&lon=-73.6&bbox=-74.4,45.2,-73.2,45.9`;
-  const r = await fetch(u, { headers: { "User-Agent": "ProchainArret-relay/1.0 (+https://github.com/octopus124567-lab/DawSTM)" } });
-  if (!r.ok) return { status: 502, body: '{"features":[]}' };
+  const u = `${GEO_URL}?q=${encodeURIComponent(q)}&lang=${lang}&limit=10&lat=45.51&lon=-73.6&bbox=-74.4,45.2,-73.2,45.9`;
+  const ask = () => fetch(u, { headers: { "User-Agent": "ProchainArret-relay/1.0 (+https://github.com/octopus124567-lab/DawSTM)" } });
+  let r = await ask().catch(() => null);
+  if (!r || !r.ok) {   // the public geocoder often fails one request in a few: try once more before giving up
+    await new Promise((res) => setTimeout(res, 350));
+    r = await ask().catch(() => null);
+  }
+  if (!r || !r.ok) return { status: 502, body: '{"features":[]}' };
   const j = await r.json();
   // keep only what the app shows (name, address parts, coordinates)
   const keep = ["name", "housenumber", "street", "postcode", "city", "district", "locality", "state", "type"];

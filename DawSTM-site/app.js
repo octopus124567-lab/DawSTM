@@ -151,8 +151,12 @@ function setData(id, fc) {
 }
 // zoom curve in web-map zoom levels
 const zcurve = (kind, ...stops) => ["interpolate", kind, ["zoom"], ...stops.map((x, i) => (i % 2 ? x : GLZ(x)))];
+// buses ("bs" = 1) are half size zoomed out, so 1000+ dots don't bury the city; trains, the metro and the bus you
+// opened keep their size; from street level up everything is full size
+const BS = (k) => (k === 1 ? 1 : ["case", ["==", ["get", "bs"], 1], k, 1]);
 const VEH_R = (m) => zcurve(["exponential", 1.5],
-  9, ["*", 1.4, m], 11, ["*", 2.2, m], 12.5, ["*", 3.4, m], 13.5, ["*", 6, m], 14.5, ["*", 10.5, m], 15.5, ["*", 12.5, m], 17, ["*", 13.5, m]);
+  9, ["*", 1.4, m, BS(0.5)], 11, ["*", 2.2, m, BS(0.5)], 12.5, ["*", 3.4, m, BS(0.5)], 13.5, ["*", 6, m, BS(0.72)],
+  14.5, ["*", 10.5, m], 15.5, ["*", 12.5, m], 17, ["*", 13.5, m]);
 let netFade = 1;
 // every line in its own colour; zoomed right out the bus web gets thinner and fainter so the metro/REM lines read clearly
 function netPaint(bus) {
@@ -209,7 +213,7 @@ function installLayers() {
   add({ id: "veh-dot", type: "circle", source: "veh", layout: { "circle-sort-key": ["get", "z"] },
     paint: { "circle-radius": VEH_R(M), "circle-color": ["get", "color"], "circle-opacity": ["get", "op"], "circle-stroke-opacity": ["get", "op"],
       "circle-stroke-color": ["get", "ring"],
-      "circle-stroke-width": zcurve(["linear"], 10, ["*", 0.5, SW], 12.5, ["*", 0.9, SW], 14, ["*", 2, SW], 15, ["*", 2.5, SW]) } });
+      "circle-stroke-width": zcurve(["linear"], 10, ["*", 0.5, SW, BS(0.5)], 12.5, ["*", 0.9, SW, BS(0.5)], 14, ["*", 2, SW, BS(0.8)], 15, ["*", 2.5, SW]) } });
   add({ id: "veh-label", type: "symbol", source: "veh", filter: ["==", ["get", "lbl"], 1],
     layout: { "text-field": ["get", "label"], "text-font": ["Noto Sans Bold"],
       "text-size": zcurve(["linear"], 13.8, ["*", 6.5, TS], 15, ["*", 10.5, TS], 16, ["*", 11.5, TS]),
@@ -691,8 +695,28 @@ function enableLocation() {
   startGPS();
   if (state.view?.type === "home") render({ first: true });
 }
+/* The location button: centres the map on you; pressed again once you're in view, it zooms out to the whole
+ * island. Its arrow turns into a Montréal island while that second press is what it will do. */
+const CITY_PTS = [[45.40, -73.97], [45.70, -73.47]];
+function atMe() {   // you are near the middle of the visible map, at street level
+  if (!map || !state.gps) return false;
+  const c = map.getContainer(), [t, b] = visPad(), p = map.project(lngLat(state.gps));
+  return lz() >= 14.5 && Math.hypot(p.x - c.clientWidth / 2, p.y - (t + c.clientHeight - b) / 2) < 70;
+}
+function locateIcon(city = atMe()) {
+  const b = $("#locate");
+  if (b.classList.contains("city") === city) return;
+  b.classList.toggle("city", city);
+  const t = city ? tr("See the whole city", "Voir toute la ville") : tr("Use my location", "Utiliser ma position");
+  b.title = t; b.setAttribute("aria-label", t);
+}
 $("#locate").onclick = () => {
   if (state.gpsState === "off") return enableLocation();
+  if (state.gps && $("#locate").classList.contains("city")) {
+    flyBoundsVis(CITY_PTS, { padding: [20, 20], duration: 1.1, maxZoom: 13 });
+    locateIcon(false);
+    return;
+  }
   if (state.gps) flyVis(state.gps, Math.max(lz(), 16), { duration: 0.7 });
   else if (state.gpsState === "denied") locationHelp();
   if (state.view?.type === "home") render();
@@ -1277,6 +1301,7 @@ async function viewPlan(v, first) {
   }
   selClear(); setStops([]); state.drawnKey = null; renderVehicles();
   Engine.prepareWalk();
+  PlaceIndex.load().catch(() => {});
   if (v.setPlace) return viewSetPlace(v);
   const atVal = v.at ? new Date(v.at * 1000).toLocaleTimeString("en-CA", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: TZ }) : "";
   // with a destination, the routes come first: start, destination and time fold into one line with an Edit button
@@ -1385,7 +1410,7 @@ function wirePlanInput(v, inp) {
   }, 180));
   inp.addEventListener("input", () => {
     clearTimeout(sugTimer);
-    sugTimer = setTimeout(() => suggest(v, inp, inp.value.trim()), 280);
+    sugTimer = setTimeout(() => suggest(v, inp, inp.value), PlaceIndex.ready() ? 90 : 250);
   });
   inp.addEventListener("keydown", (e) => {
     if (e.key === "Enter") { const first = $("#plan-sugg .sug"); if (first) first.click(); }
@@ -1396,31 +1421,57 @@ function wirePlanInput(v, inp) {
  * plus its town), try it with a word left out and say the results are only close. Results matching more of
  * the typed words come first, then the ones nearest to you (worked out here: your position isn't sent). */
 const foldText = (x) => x.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-async function findPlaces(text) {
-  const words = text.split(/\s+/).filter(Boolean);
-  let geo = await Engine.geocode(text, LANG), loose = false;
-  if (!geo.length && words.length >= 2) {
-    loose = true;
-    const tries = [words.slice(0, -1).join(" "), words.slice(1).join(" ")];
-    if (words.length > 2) tries.push(words[0], words[words.length - 1]);
-    const all = (await Promise.all(tries.map((q) => Engine.geocode(q, LANG).catch(() => [])))).flat();
-    geo = all.filter((x, i) => !all.slice(0, i).some((y) => distM([x.lat, x.lon], [y.lat, y.lon]) < (y.name === x.name ? 300 : 25)));
-  }
-  const ws = words.map(foldText).filter((w) => w.length > 1);
-  geo.forEach((g, i) => {
-    const h = foldText(g.name + " " + g.sub);
-    g.score = ws.filter((w) => h.includes(w)).length;
-    g.dist = state.gps ? distM(state.gps, [g.lat, g.lon]) : 0;
-    g.order = i;
-  });
-  geo.sort((a, b) => b.score - a.score || (state.gps && b.score === a.score && loose ? a.dist - b.dist : 0) || a.order - b.order);
-  return { geo, loose };
+// what a place is, under its name (helps pick the right one of several with the same name)
+const KIND_NAME = { station: ["Station", "Station"], airport: ["Airport", "Aéroport"], university: ["University / college", "Université / cégep"],
+  hospital: ["Hospital", "Hôpital"], mall: ["Shopping centre", "Centre commercial"], stadium: ["Sports centre", "Centre sportif"],
+  cinema: ["Cinema / venue", "Cinéma / salle"], museum: ["Museum / attraction", "Musée / attraction"], park: ["Park", "Parc"],
+  school: ["School / library", "École / bibliothèque"], gov: ["Public building", "Édifice public"], health: ["Clinic / pharmacy", "Clinique / pharmacie"],
+  grocery: ["Grocery", "Épicerie"], food: ["Restaurant / café", "Restaurant / café"], hotel: ["Hotel", "Hôtel"], shop: ["Shop", "Commerce"],
+  leisure: ["Leisure", "Loisirs"], office: ["Office", "Bureau"], tourism: ["Landmark", "Lieu d'intérêt"], amenity: ["Place", "Lieu"],
+  building: ["Building", "Édifice"], street: ["Street", "Rue"], address: ["Address", "Adresse"] };
+const kindLabel = (k) => (KIND_NAME[k] ? tr(...KIND_NAME[k]) : "");
+// how much of what was typed a result's text covers (for the online results, which come unscored)
+function coverOf(text, g) {
+  const ws = PlaceIndex.fold(text).split(" ").filter((w) => w.length > 1 && !/^\d+$/.test(w));
+  if (!ws.length) return 0.9;
+  const h = " " + PlaceIndex.fold(g.name + " " + g.sub) + " ";
+  return ws.filter((w) => h.includes(" " + w)).length / ws.length;
 }
-async function suggest(v, inp, text) {
-  const box = $("#plan-sugg"), end = inp.dataset.end, seq = ++sugSeq;
+function mergePlaces(list, more) {
+  const out = list.slice();
+  for (const g of more)
+    if (!out.some((y) => distM([g.lat, g.lon], [y.lat, y.lon]) < (PlaceIndex.fold(y.name) === PlaceIndex.fold(g.name) ? 300 : 20))) out.push(g);
+  return out;
+}
+/* places for what was typed, most likely first. The phone's own list answers at once (onLocal); the online
+ * geocoder (through the relay) is asked only when that list isn't sure, and its extras are merged in. Matching is
+ * loose: partial names, typos and words in any order still find the place, and you tap the one you mean. */
+async function findPlaces(raw, onLocal) {
+  const text = raw.trim(), near = state.gps || here(), hasNum = /\d/.test(text);
+  let list = [];
+  try {
+    await PlaceIndex.load();
+    list = PlaceIndex.search(raw, near, 10);
+    if (hasNum) list = mergePlaces(await PlaceIndex.address(text, near), list);
+  } catch (e) { console.warn("places", e); }
+  if (onLocal && list.length) onLocal({ geo: list, loose: list[0].cover < 0.9, waiting: true });
+  const sure = list.length >= 5 && list[0].cover >= 0.9 && (!hasNum || list[0].exact);
+  if (!sure && text.length >= 3) {
+    try {
+      const geo = (await Engine.geocode(text, LANG)).map((g) => ({ ...g, kind: g.addr ? "address" : "", cover: coverOf(text, g), online: true }));
+      // online results that match more of what was typed go ahead of loose local ones
+      list = mergePlaces(list, geo).map((g, i) => [g, i]).sort((a, b) => Math.round(b[0].cover * 4) - Math.round(a[0].cover * 4) || a[1] - b[1]).map((x) => x[0]);
+    } catch (e) { if (!list.length) throw e; }
+  }
+  return { geo: list.slice(0, 10), loose: !!list.length && list[0].cover < 0.9 };
+}
+const placeSub = (g) => [kindLabel(g.kind), g.sub].filter(Boolean).join(" · ");
+async function suggest(v, inp, raw) {
+  const text = raw.trim(), box = $("#plan-sugg"), end = inp.dataset.end, seq = ++sugSeq;
   if (!box) return;
-  const items = [];
-  if (end === "from" || !text) items.push({ me: true, name: tr("My location", "Ma position"), sub: state.gps ? "" : tr("Turns on location", "Active la localisation") });
+  const base = [];
+  if (end === "from" || !text) base.push({ me: true, name: tr("My location", "Ma position"), sub: state.gps ? "" : tr("Turns on location", "Active la localisation") });
+  let items = base;
   const draw = (geoNote = "") => {
     if (seq !== sugSeq || !box.isConnected) return;
     box.innerHTML = items.map((x, i) => x.note ? `<div class="sug-wait sug-note">${esc(x.note)}</div>` : `<button class="sug press" data-i="${i}">
@@ -1431,24 +1482,35 @@ async function suggest(v, inp, text) {
       b.onclick = () => pickEnd(v, inp, items[+b.dataset.i]);
     });
   };
+  const stops = [];
   if (text.length >= 2) {
     try {
       const loc = await api(`/api/search?q=${enc(text)}`);
-      for (const s of loc.stops.slice(0, 3)) items.push({ stop: true, name: s.name, sub: s.code ? `${tr("Stop", "Arrêt")} ${s.code} · ${s.routes.slice(0, 6).join(" · ")}` : s.routes.slice(0, 6).join(" · "), lat: s.lat, lon: s.lon });
+      for (const s of loc.stops.slice(0, 3)) stops.push({ stop: true, name: s.name, sub: s.code ? `${tr("Stop", "Arrêt")} ${s.code} · ${s.routes.slice(0, 6).join(" · ")}` : s.routes.slice(0, 6).join(" · "), lat: s.lat, lon: s.lon });
     } catch {}
   }
-  draw(text.length >= 3 ? `<div class="sug-wait">${tr("Searching addresses…", "Recherche d'adresses…")}</div>` : "");
-  if (text.length < 3) return;
+  items = [...base, ...stops];
+  if (text.length < 2) return draw();
+  // places that match all of what was typed come before stops; looser ones after
+  const show = (res, wait) => {
+    const geo = res.geo.slice(0, 8).map((g) => ({ ...g, sub: placeSub(g) }));
+    const good = geo.filter((g) => g.cover >= 0.9), rest = geo.filter((g) => g.cover < 0.9);
+    items = [...base, ...good, ...stops];
+    if (rest.length) {
+      if (!good.length) items.push({ note: tr(`Closest matches for “${text}”:`, `Résultats proches de « ${text} » :`) });
+      items.push(...rest);
+    }
+    const tip = /\d/.test(text) ? "" : tr("Can't find it? Type the street address.", "Introuvable? Entrez l'adresse.");
+    draw(wait ? `<div class="sug-wait">${tr("Searching more places…", "Recherche d'autres lieux…")}</div>`
+      : `<div class="sug-wait">${geo.length || stops.length ? tip : tr("No match in the Montréal area.", "Aucun résultat dans la région de Montréal.") + " " + tip}</div>`);
+  };
+  draw(`<div class="sug-wait">${tr("Searching places…", "Recherche de lieux…")}</div>`);
   try {
-    const { geo, loose } = await findPlaces(text);
+    const res = await findPlaces(raw, (r) => seq === sugSeq && show(r, true));
     if (seq !== sugSeq) return;
-    if (loose && geo.length) items.push({ note: tr(`No exact match for “${text}”. Closest results:`, `Aucun résultat exact pour « ${text} ». Résultats proches :`) });
-    items.splice(items.length, 0, ...geo.slice(0, 7));
-    const tip = /\d/.test(text) ? "" : tr("Can't find it? Type the street address: not every business is on the map yet.",
-      "Introuvable? Entrez l'adresse : certains commerces ne sont pas encore sur la carte.");
-    draw(`<div class="sug-wait">${geo.length || items.length ? tip : tr("No match in the Montréal area.", "Aucun résultat dans la région de Montréal.") + " " + tip}</div>`);
+    show(res, false);
   } catch {
-    draw(`<div class="sug-wait">${tr("Address search isn't available right now; stops and stations still work.", "La recherche d'adresses est indisponible pour l'instant; les arrêts et stations fonctionnent.")}</div>`);
+    draw(`<div class="sug-wait">${tr("Place search isn't available right now; stops and stations still work.", "La recherche de lieux est indisponible pour l'instant; les arrêts et stations fonctionnent.")}</div>`);
   }
 }
 function pickEnd(v, inp, item) {
@@ -1595,6 +1657,7 @@ let searchTimer, allRoutes = null;
 const q = $("#q");
 function openSearch() {
   Engine.prepareWalk();   // start loading the walking network now (in the background), so directions are ready sooner
+  PlaceIndex.load().catch(() => {});   // and the place list
   if (state.searching) return;
   state.searching = true;
   history.pushState({ pa: state.stack.length + 1, search: true }, "");   // the phone's back button closes the search
@@ -1631,8 +1694,8 @@ async function showSearch(text) {
         `<div class="route-row" data-s="${esc(s.stop_id)}"><span class="badge code">${esc(s.code || "•")}</span>
          <div><div class="name">${esc(s.name)}</div><div class="sub">${s.routes.slice(0, 12).map(esc).join(" · ")}</div></div></div>`).join("") : "";
     // places and addresses (looked up through the relay) come first, unless a line number was typed
-    const places = text.length >= 3 ? `<div id="sr-places"><div class="section-title">${tr("Places and addresses", "Lieux et adresses")}</div>
-      <div class="sug-wait">${tr("Searching addresses…", "Recherche d'adresses…")}</div></div>` : "";
+    const places = text.length >= 2 ? `<div id="sr-places"><div class="section-title">${tr("Places and addresses", "Lieux et adresses")}</div>
+      <div class="sug-wait">${tr("Searching places…", "Recherche de lieux…")}</div></div>` : "";
     const lineFirst = d.routes.some((r) => foldText(r.short_name) === foldText(text));
     panel.innerHTML = (lineFirst ? lines + places : places + lines) + stopsH ||
       `<div class="empty">${tr(`Nothing matches “${esc(text)}”.`, `Aucun résultat pour « ${esc(text)} ».`)}</div>`;
@@ -1648,27 +1711,27 @@ async function showSearch(text) {
 async function searchPlaces(text) {
   const box = () => (state.searching && q.value.trim() === text ? $("#sr-places") : null);
   const pin = `<svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 21s-6.5-5.7-6.5-11a6.5 6.5 0 0 1 13 0c0 5.3-6.5 11-6.5 11z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="10" r="2.3" fill="currentColor"/></svg>`;
-  let res;
-  try { res = await findPlaces(text); } catch {
-    const b = box(); if (b) b.innerHTML = `<div class="section-title">${tr("Places and addresses", "Lieux et adresses")}</div>
-      <div class="sug-wait">${tr("Address search isn't available right now.", "La recherche d'adresses est indisponible pour l'instant.")}</div>`;
-    return;
+  const title = `<div class="section-title">${tr("Places and addresses", "Lieux et adresses")}</div>`;
+  const show = (res, wait) => {
+    const b = box();
+    if (!b) return;
+    const geo = res.geo.slice(0, 7);
+    b.innerHTML = title +
+      (res.loose && geo.length ? `<div class="sug-wait sug-note">${tr(`Closest matches for “${esc(text)}”:`, `Résultats proches de « ${esc(text)} » :`)}</div>` : "") +
+      geo.map((g, i) => `<div class="route-row sr-place press" data-gi="${i}"><span class="sr-pin">${pin}</span>
+        <div><div class="name">${esc(g.name)}</div>${placeSub(g) ? `<div class="sub">${esc(placeSub(g))}</div>` : ""}</div>
+        <span class="sr-go" aria-hidden="true">${ROUTE_ICON}</span></div>`).join("") +
+      (wait ? `<div class="sug-wait">${tr("Searching more places…", "Recherche d'autres lieux…")}</div>`
+        : geo.length ? "" : `<div class="sug-wait">${tr("No place found in the Montréal area.", "Aucun lieu trouvé dans la région de Montréal.")}</div>`) +
+      (wait || /\d/.test(text) ? "" : `<div class="sug-wait">${tr("Can't find it? Type the street address.", "Introuvable? Entrez l'adresse.")}</div>`);
+    b.querySelectorAll("[data-gi]").forEach((el) => (el.onclick = () => {
+      const g = geo[+el.dataset.gi];
+      go({ type: "plan", from: ME, to: { name: g.name, lat: g.lat, lon: g.lon }, at: null });
+    }));
+  };
+  try { show(await findPlaces(q.value, (r) => show(r, true)), false); } catch {
+    const b = box(); if (b) b.innerHTML = title + `<div class="sug-wait">${tr("Place search isn't available right now.", "La recherche de lieux est indisponible pour l'instant.")}</div>`;
   }
-  const b = box();
-  if (!b) return;
-  const geo = res.geo.slice(0, 6);
-  b.innerHTML = `<div class="section-title">${tr("Places and addresses", "Lieux et adresses")}</div>` +
-    (res.loose && geo.length ? `<div class="sug-wait sug-note">${tr(`No exact match for “${esc(text)}”. Closest results:`, `Aucun résultat exact pour « ${esc(text)} ». Résultats proches :`)}</div>` : "") +
-    geo.map((g, i) => `<div class="route-row sr-place press" data-gi="${i}"><span class="sr-pin">${pin}</span>
-      <div><div class="name">${esc(g.name)}</div>${g.sub ? `<div class="sub">${esc(g.sub)}</div>` : ""}</div>
-      <span class="sr-go" aria-hidden="true">${ROUTE_ICON}</span></div>`).join("") +
-    (geo.length ? "" : `<div class="sug-wait">${tr("No address found in the Montréal area.", "Aucune adresse trouvée dans la région de Montréal.")}</div>`) +
-    (/\d/.test(text) ? "" : `<div class="sug-wait">${tr("Can't find it? Type the street address: not every business is on the map yet.",
-      "Introuvable? Entrez l'adresse : certains commerces ne sont pas encore sur la carte.")}</div>`);
-  b.querySelectorAll("[data-gi]").forEach((el) => (el.onclick = () => {
-    const g = geo[+el.dataset.gi];
-    go({ type: "plan", from: ME, to: { name: g.name, lat: g.lat, lon: g.lon }, at: null });
-  }));
 }
 q.addEventListener("focus", openSearch);
 q.addEventListener("keydown", (e) => {   // Enter: first place found, else the first line or stop
@@ -2095,13 +2158,13 @@ function renderVehicles() {
     vItems.push({ m, arrow: v.bearing != null && !rail && !off, props: {
       color: "#" + r.color, tc: "#" + r.text_color, ring, label, ts: label.length > 3 ? 0.72 : 1,
       m: isSel ? 1.3 : off ? 0.7 : rail ? 1.12 : 1, op: off ? 0.3 : 1, sw: isSel ? 1.6 : rail ? 1.3 : 1,
-      lbl: off ? 0 : 1, arrow: 0, arrowImg: ring === "#050517" ? "arrow-black" : "arrow-cream", bearing: 0,
+      bs: rail || isSel ? 0 : 1, lbl: off ? 0 : 1, arrow: 0, arrowImg: ring === "#050517" ? "arrow-black" : "arrow-cream", bearing: 0,
       z: isSel ? 3 : off ? 0 : rail ? 2 : 1, trip: v.trip_id, tip: vehTip(v, r, rail) } });
   }
   if (fresh) for (const id of Motion.keys()) if (!ids.has(id)) Motion.delete(id);
   if (!vHooked) {
     vHooked = true;
-    map.on("moveend", () => { vehFrame(); vehSchedule(); });
+    map.on("moveend", () => { vehFrame(); vehSchedule(); locateIcon(); });
     document.addEventListener("visibilitychange", () => { if (!document.hidden) { vehFrame(); vehSchedule(); } });
   }
   vehFrame(); vehSchedule();
