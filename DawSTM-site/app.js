@@ -609,19 +609,36 @@ async function render({ first = false, dir = null } = {}) {
   if (!v || state.searching) return;
   $("#back").hidden = state.stack.length === 0;
   $("#float").classList.toggle("has-back", state.stack.length > 0);
-  setNetFade(v.type === "route" || v.type === "trip");
+  setNetFade(v.type === "route" || v.type === "trip" || v.type === "ride");
   document.body.classList.toggle("view-home", v.type === "home");
   if (v.type === "home" && first) renderPlaceChips();
   try {
     if (v.type === "home") await viewHome(first);
     else if (v.type === "stop") await viewStop(v.id, first);
     else if (v.type === "route") await viewRoute(v, first);
-    else if (v.type === "trip") await viewTrip(v.id, first);
+    else if (v.type === "trip") await viewTrip(v, first);
+    else if (v.type === "ride") await viewRide(v, first);
     else if (v.type === "plan") await viewPlan(v, first);
+    if (state.view === v && !state.searching) rideBar(v);
     if (first) { if (dir) panel.scrollTop = 0; animateIn(dir); }
   } catch (e) {
     console.error(e);
     if (first) panel.innerHTML = `<div class="empty">${tr("Couldn't load this view.", "Impossible d'afficher cette page.")}<br><small>${esc(e.message)}</small></div>`;
+  }
+}
+
+/* keep the open screen current (see the boot code for what calls this) */
+let viewTimer = 0, viewBusy = false, viewAgain = false, viewAt = Date.now();
+async function refreshView() {
+  if (!refreshView.armed) return;
+  clearTimeout(viewTimer);
+  if (document.visibilityState !== "visible") return;
+  if (viewBusy) { viewAgain = true; return; }
+  viewBusy = true;
+  try { await render(); } finally {
+    viewBusy = false; viewAt = Date.now();
+    if (viewAgain) { viewAgain = false; refreshView(); }
+    else viewTimer = setTimeout(refreshView, 20000);
   }
 }
 
@@ -826,6 +843,8 @@ async function viewRoute(v, first) {
   const away = state.gps ? Math.round(distM(state.gps, [S.lat, S.lon])) : null;
   // a pin remembers this line, direction and stop
   const pinOf = () => ({ type: "route", id: v.id, dir: v.dir, stop: v.stop, label: D.label });
+  // "Start route": the next bus from this stop that will come (the metro has no trips to follow)
+  const rideable = up.departures.find((x) => x.trip_id && !isOff(x) && x.source !== "frequency");
 
   panel.innerHTML = `
     <div class="hero route-hero" style="--c:${color}">${badge(det.route)}
@@ -835,6 +854,8 @@ async function viewRoute(v, first) {
     ${det.directions.length > 1 ? `<div class="seg" style="--n:${det.directions.length};--k:${di}"><span class="pill"></span>
       ${det.directions.map((x, i) => `<button class="press ${i === di ? "on" : ""}" data-d="${x.direction_id}">→ ${esc(x.label)}</button>`).join("")}</div>` : ""}
     ${up.issue ? issueBox(up.issue, v.dir) : ""}
+    ${rideable ? `<button class="ride-start press" id="ride-start">${PLAY_ICON}<span><b>${tr("Start route", "Démarrer le trajet")}</b>
+      <small>${tr(`Next bus from ${esc(S?.name)}, then pick where you get off`, `Prochain départ de ${esc(S?.name)}, puis choisissez où descendre`)}</small></span></button>` : ""}
     <div class="section-title">${tr("Upcoming at", "Prochains passages à")} ${esc(S?.name)}${away != null ? ` <span class="muted">· ${away < 1000 ? away + " m" : (away / 1000).toFixed(1) + " km"}</span>` : ""}</div>
     <div class="up-list">${up.departures.length ? up.departures.map((x, i) => {
       const range = x.source === "model" && x.eta_high - x.eta_low >= 60
@@ -880,7 +901,9 @@ async function viewRoute(v, first) {
     }, 180);
   }));
   panel.querySelectorAll(".up").forEach((el) => (el.onclick = () =>
-    up.departures[+el.dataset.i].trip_id && go({ type: "trip", id: up.departures[+el.dataset.i].trip_id })));
+    up.departures[+el.dataset.i].trip_id && go({ type: "trip", id: up.departures[+el.dataset.i].trip_id, board: v.stop })));
+  const rs = $("#ride-start");
+  if (rs) rs.onclick = () => go({ type: "trip", id: rideable.trip_id, board: v.stop, pick: true });
   panel.querySelectorAll(".ls").forEach((el) => (el.onclick = () => {
     if (el.dataset.s === v.stop) return;
     v.stop = el.dataset.s;
@@ -917,13 +940,17 @@ async function viewStop(id, first) {
       <div class="times">${bigTime(x)}</div></div>`).join("") : `<div class="empty small">${tr("No departures in the next 2 hours.", "Aucun départ d'ici 2 heures.")}</div>`}</div>`;
   panel.querySelectorAll("[data-r]").forEach((el) => (el.onclick = () =>
     go({ type: "route", id: el.dataset.r, dir: null, stop: d.stop.stop_id })));
-  panel.querySelectorAll(".dep").forEach((el) => (el.onclick = () => deps[+el.dataset.i].trip_id && go({ type: "trip", id: deps[+el.dataset.i].trip_id })));
+  panel.querySelectorAll(".dep").forEach((el) => (el.onclick = () => {
+    const x = deps[+el.dataset.i];
+    if (x.trip_id) go({ type: "trip", id: x.trip_id, board: x.stop_id });
+  }));
   wirePin(pin);
   wireAlerts();
 }
 
 /* ---------------------------------------------------------------- trip page */
-async function viewTrip(id, first) {
+async function viewTrip(tv, first) {
+  const id = tv.id;
   const d = await api(`/api/trip/${encodeURIComponent(id)}`);
   if (state.view.type !== "trip" || state.searching) return;
   state.focusTrip = id; state.focusRoute = d.route.route_id; state.focusDir = null;
@@ -941,22 +968,225 @@ async function viewTrip(id, first) {
   const firstUpcoming = d.stops.findIndex((s) => !s.passed);
   const status = v ? `${delayTag({ source: "model", delay_min: v.delay })}<span class="src live">${RT_ICON}${tr(`Live GPS · ${v.age}s ago`, `GPS en direct · il y a ${v.age} s`)}</span>${occ(v.occupancy)}`
     : `<span class="src sched">${tr("Schedule · no live bus yet", "Horaire · pas encore de bus en direct")}</span>`;
+  // starting a ride: you board at bi, then tap the stop where you get off
+  const bi = boardIndex(d, tv), canRide = !d.canceled && bi < d.stops.length - 1 && !(d.stops[d.stops.length - 1].passed);
+  const pick = tv.pick && canRide;
   panel.innerHTML = `<div class="hero route-hero" style="--c:${color}">${badge(d.route)}
       <div><h2>→ ${esc(d.headsign)}</h2><div class="meta row">${status}</div></div></div>
     ${d.canceled ? `<div class="alert"><div class="alert-ico">${WARN_ICON}</div><div class="alert-body">
       <div class="alert-title">${tr("Trip cancelled", "Trajet annulé")}</div><div class="alert-text">${tr("The STM has cancelled this trip. Take the next one.", "La STM a annulé ce trajet. Prenez le suivant.")}</div></div></div>` : ""}
-    <div class="line" style="--c:${color}">${d.stops.map((s, i) => {
+    ${pick ? `<div class="ride-pick"><b>${tr("Where do you get off?", "Où descendez-vous ?")}</b>
+        <span>${tr(`Tap your stop below. You board at ${esc(d.stops[bi].name)}.`, `Touchez votre arrêt ci-dessous. Vous montez à ${esc(d.stops[bi].name)}.`)}</span>
+        <button class="press" id="pick-x">${tr("Cancel", "Annuler")}</button></div>`
+      : canRide ? `<button class="ride-start press" id="ride-start">${PLAY_ICON}<span><b>${tr("Start this trip", "Démarrer ce trajet")}</b>
+        <small>${tr("Count down to your stop and see your connections", "Compte à rebours jusqu'à votre arrêt et correspondances")}</small></span></button>` : ""}
+    <div class="line ${pick ? "picking" : ""}" style="--c:${color}">${d.stops.map((s, i) => {
       const live = isRT(s);
       const sub = s.skipped ? tr("not served", "non desservi") : s.passed ? tr("passed", "passé") : s.source === "model" && s.eta_high - s.eta_low >= 90 ? `${clock(s.eta_low)}–${clock(s.eta_high)}` : live ? tr("predicted", "prédit") : tr("sched.", "prévu");
-      return `<div class="ls ${s.passed ? "passed" : ""} ${s.skipped ? "skipped" : ""}" data-s="${esc(s.stop_id)}">
+      const pk = pick ? (i > bi && !s.skipped ? "press pickable" : i === bi ? "mine" : "dim") : "";
+      return `<div class="ls ${s.passed ? "passed" : ""} ${s.skipped ? "skipped" : ""} ${pk}" data-s="${esc(s.stop_id)}" data-i="${i}">
         ${v && i === firstUpcoming && firstUpcoming > 0 ? `<div class="bus-here" style="top:0">🚌</div>` : ""}
-        <div class="rail"></div><div class="name">${esc(s.name)}</div>
+        <div class="rail"></div><div class="name">${esc(s.name)}${pick && i === bi ? ` <span class="you">${tr("you board", "montée")}</span>` : ""}${pick && i > bi && !s.skipped ? ` <span class="get-off">${tr("get off here", "descendre ici")}</span>` : ""}</div>
         <div class="t" style="color:${live && !s.passed ? "var(--ok)" : "inherit"}">${clock(s.passed ? s.sched : s.eta)}<small>${sub}</small></div></div>`;
     }).join("")}</div>
     <p class="hint">${tr("Live predictions come from a delay model trained on recorded STM GPS data. The range covers 80% of outcomes.",
       "Les prédictions en direct viennent d'un modèle de retard entraîné sur des données GPS enregistrées de la STM. L'intervalle couvre 80 % des cas.")}</p>`;
-  const upEl = panel.querySelector(".ls:not(.passed)");
-  if (first && upEl && firstUpcoming > 2) setTimeout(() => upEl.scrollIntoView({ block: "center", behavior: "smooth" }), 250);
+  const rs = $("#ride-start");
+  if (rs) rs.onclick = () => { tv.pick = true; render({ first: false }).then(() => {
+    const el = panel.querySelector(".ls.mine"); if (el) el.scrollIntoView({ block: "start", behavior: "smooth" }); }); };
+  const px = $("#pick-x");
+  if (px) px.onclick = () => { tv.pick = false; render(); };
+  if (pick) panel.querySelectorAll(".ls.pickable").forEach((el) => (el.onclick = () => { tv.pick = false; startRide(d, id, bi, +el.dataset.i); }));
+  const upEl = panel.querySelector(pick ? ".ls.mine" : ".ls:not(.passed)");
+  if (first && upEl && (pick || firstUpcoming > 2)) setTimeout(() => upEl.scrollIntoView({ block: "center", behavior: "smooth" }), 250);
+}
+
+/* ---------------------------------------------------------------- ride mode ("Start route")
+ * You pick a bus and the stop where you get off; the ride screen then counts down to your bus, then to your stop,
+ * warns you (and vibrates) one stop before, and lists what you can catch where you get off. The ride is saved on
+ * the phone, so it is still there after the screen was off or the app was closed, until you end it or 15 min after
+ * you arrived. */
+const PLAY_ICON = `<svg viewBox="0 0 24 24" width="18" height="18"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>`;
+const Ride = {
+  get() {
+    try { const r = JSON.parse(localStorage.getItem("paRide") || "null"); return r && Date.now() - r.at < 5 * 3600e3 ? r : null; }
+    catch (e) { return null; }
+  },
+  set(r) { localStorage.setItem("paRide", JSON.stringify(r)); },
+  clear() { localStorage.removeItem("paRide"); Wake.off(); },
+};
+// keep the screen on during a ride (only if asked: it costs battery); the phone drops the lock whenever the app is
+// hidden, so it is asked for again on return
+const Wake = {
+  lock: null,
+  async on() {
+    if (!("wakeLock" in navigator) || this.lock) return;
+    try { this.lock = await navigator.wakeLock.request("screen"); this.lock.addEventListener("release", () => (this.lock = null)); }
+    catch (e) { this.lock = null; }
+  },
+  off() { if (this.lock) this.lock.release().catch(() => {}); this.lock = null; },
+};
+document.addEventListener("visibilitychange", () => {
+  const r = Ride.get();
+  if (document.visibilityState === "visible" && r && r.wake) Wake.on();
+});
+function startRide(d, tripId, bi, ai) {
+  const S = d.stops;
+  Ride.set({ trip: String(tripId), board: S[bi].stop_id, alight: S[ai].stop_id, boardName: S[bi].name, alightName: S[ai].name,
+    route: d.route, headsign: d.headsign, at: Date.now(), wake: false, buzzed: false, arrivedAt: 0 });
+  go({ type: "ride" });
+}
+function endRide() {
+  Ride.clear();
+  if (state.stack.length) history.back(); else goHome();
+}
+// board stop for a trip page: the stop you came from, else the coming stop nearest to you, else the next one
+function boardIndex(d, tv) {
+  let bi = tv.board ? d.stops.findIndex((s) => s.stop_id === tv.board) : -1;
+  if (bi >= 0) return bi;
+  const fu = Math.max(0, d.stops.findIndex((s) => !s.passed));
+  if (state.gps) {
+    let best = -1, bd = 800;
+    d.stops.forEach((s, i) => { if (i >= Math.max(0, fu - 1)) { const x = distM(state.gps, [s.lat, s.lon]); if (x < bd) { bd = x; best = i; } } });
+    if (best >= 0) return best;
+  }
+  return fu;
+}
+const stopsWord = (n) => tr(`${n} stop${n === 1 ? "" : "s"}`, `${n} arrêt${n === 1 ? "" : "s"}`);
+const minWord = (s) => { const m = Math.max(0, Math.round(s / 60)); return m >= 60 ? durText(s) : `${m} min`; };
+
+async function viewRide(v, first) {
+  const R = Ride.get();
+  if (!R) {
+    panel.innerHTML = `<div class="empty">${tr("No trip in progress.", "Aucun trajet en cours.")}<br><br><small>${tr("Open a line or a bus and tap “Start”.", "Ouvrez une ligne ou un bus et touchez « Démarrer ».")}</small></div>`;
+    return;
+  }
+  let d = null;
+  try { d = await api(`/api/trip/${encodeURIComponent(R.trip)}`); } catch (e) { d = null; }
+  if (state.view !== v || state.searching) return;
+  const S = d ? d.stops : [], bi = S.findIndex((s) => s.stop_id === R.board), ai = S.findIndex((s) => s.stop_id === R.alight);
+  const endBtn = `<button class="ride-end press" id="ride-end">${tr("End trip", "Terminer le trajet")}</button>`;
+  if (!d || bi < 0 || ai < 0) {
+    panel.innerHTML = `<div class="empty">${tr("This trip is no longer in the timetable.", "Ce trajet n'est plus dans l'horaire.")}</div>${endBtn}`;
+    $("#ride-end").onclick = endRide;
+    return;
+  }
+  state.focusTrip = R.trip; state.focusRoute = d.route.route_id; state.focusDir = null;
+  const color = "#" + d.route.color, B = S[bi], A = S[ai], n = Date.now() / 1000, live = !!d.vehicle;
+  if (first) {
+    selClear(); setStops([]); state.drawnKey = null;
+    if (d.shape.length > 1) selLine(d.shape, color, 5, 0.35);
+    S.forEach((s, i) => { if (i > bi && i < ai) selPt([s.lat, s.lon], { r: 4, c: color, sw: 2, f: Theme.c.paper, name: s.name }); });
+    selPt([B.lat, B.lon], { r: 7, c: color, sw: 3, f: Theme.c.paper, name: B.name });
+    selPt([A.lat, A.lon], { r: 9, c: Theme.c.accent, sw: 4, f: Theme.c.paper, name: A.name });
+    selFlush();
+    const pts = S.slice(bi, ai + 1).map((s) => [s.lat, s.lon]);
+    if (d.vehicle) pts.push([d.vehicle.lat, d.vehicle.lon]);
+    flyBoundsVis(pts, { padding: [40, 40], duration: 0.8, maxZoom: 16 });
+    renderVehicles();
+  }
+
+  // where is the bus, and are you on it? (from its live position; without one, from the times)
+  const arrived = A.passed || (!live && n > A.eta + 90);
+  const boarded = arrived || B.passed || (!live && n > B.eta + 30);
+  let cur = live ? S.findIndex((s) => !s.passed) : S.findIndex((s, i) => i > bi && s.eta > n);
+  if (cur < 0) cur = ai;
+  cur = Math.max(cur, bi + (boarded ? 1 : 0));
+  const left = Math.max(0, ai - cur + 1);
+  const nextIsMine = boarded && !arrived && cur === ai;
+  if (arrived && !R.arrivedAt) { R.arrivedAt = Date.now(); Ride.set(R); }
+  if (R.arrivedAt && Date.now() - R.arrivedAt > 15 * 60000) { Ride.clear(); panel.innerHTML = ""; goHome(); return; }
+  if (nextIsMine && !R.buzzed) { R.buzzed = true; Ride.set(R); if (navigator.vibrate) navigator.vibrate([250, 120, 250]); }
+  if (R.wake) Wake.on();
+
+  const rangeA = A.source === "model" && A.eta_high - A.eta_low >= 90 ? ` · ${tr("likely", "probablement")} ${clock(A.eta_low)}–${clock(A.eta_high)}` : "";
+  const status = d.vehicle ? `${delayTag({ source: "model", delay_min: d.vehicle.delay })}<span class="src live">${RT_ICON}${tr("Live GPS", "GPS en direct")}</span>${occ(d.vehicle.occupancy)}`
+    : `<span class="src sched">${tr("Timetable · no live bus yet", "Horaire · pas encore de bus en direct")}</span>`;
+  let card;
+  if (arrived) {
+    card = `<div class="rc-label">${tr("You've arrived", "Vous êtes arrivé")}</div><div class="rc-stop">${esc(A.name)}</div>`;
+  } else if (!boarded) {
+    const wait = B.eta - n;
+    card = `<div class="rc-label">${tr("Your bus arrives in", "Votre bus arrive dans")}</div>
+      <div class="rc-big">${wait < 45 ? tr("Now", "Maint.") : `${Math.round(wait / 60)}<small>min</small>`}</div>
+      <div class="rc-sub">${tr("at", "à")} <b>${esc(B.name)}</b> · ${clock(B.eta)}</div>
+      <div class="rc-then">${tr("Then get off at", "Puis descendez à")} <b>${esc(A.name)}</b> ${tr("around", "vers")} ${clock(A.eta)}
+        · ${stopsWord(ai - bi)}, ${minWord(A.eta - B.eta)}</div>`;
+  } else {
+    const togo = A.eta - n;
+    card = `<div class="rc-label">${nextIsMine ? tr("Get off at the next stop", "Descendez au prochain arrêt") : tr("Get off in", "Descendez dans")}</div>
+      <div class="rc-big">${togo < 45 ? tr("Now", "Maint.") : `${Math.round(togo / 60)}<small>min</small>`}</div>
+      <div class="rc-sub"><b>${esc(A.name)}</b> · ${left > 1 ? stopsWord(left) + " · " : ""}${clock(A.eta)}${rangeA}</div>`;
+  }
+  const prog = arrived ? 1 : boarded ? Math.min(1, (cur - bi - 1 + 0.5) / Math.max(1, ai - bi)) : 0;
+
+  // what you can catch where you get off: lines within a short walk (stations a little further), with the first
+  // departure you can still make after walking there
+  const arriveAt = arrived ? n : A.eta;
+  let conns = [];
+  try {
+    const near = await api(`/api/nearby?lat=${A.lat}&lon=${A.lon}&radius=300`);
+    if (state.view !== v) return;
+    for (const g of near.groups) {
+      if (g.route.route_id === d.route.route_id) continue;
+      const rail = g.route.type !== "bus";
+      if (g.distance > (rail ? 500 : 300)) continue;
+      const walk = 30 + g.distance / 1.2;
+      const x = g.departures.find((x) => x.source === "frequency" || (!isOff(x) && x.eta >= arriveAt + walk - 30));
+      if (x) conns.push({ g, x, walk });
+    }
+    conns.sort((a, b) => (a.g.route.type === "bus") - (b.g.route.type === "bus") || (a.x.eta || 0) - (b.x.eta || 0));
+    conns = conns.slice(0, 8);
+  } catch (e) { console.warn(e); }
+  const connHTML = conns.length ? conns.map(({ g, x, walk }) => {
+    const after = x.source === "frequency" ? "" : Math.max(0, Math.round((x.eta - arriveAt) / 60));
+    const sub = [g.distance > 40 ? `${WALK_ICON} ${minWord(walk)}` : tr("same stop", "même arrêt"),
+      x.source === "frequency" ? "" : arrived ? "" : tr(`${after} min after you get off`, `${after} min après votre arrivée`)].filter(Boolean).join(" · ");
+    return `<div class="dep press" data-r="${esc(g.route.route_id)}" data-d="${g.direction_id}" data-s="${esc(g.stop.stop_id)}">${badge(g.route)}
+      <div><div class="headsign">→ ${esc(g.headsign)}</div><div class="detail">${sub}</div></div>
+      <div class="times">${bigTime(x)}</div></div>`;
+  }).join("") : `<div class="empty small">${tr("No other lines within a short walk in the next 90 minutes.", "Aucune autre ligne à courte distance d'ici 90 minutes.")}</div>`;
+
+  panel.innerHTML = `<div class="hero route-hero" style="--c:${color}">${badge(d.route)}
+      <div><h2>→ ${esc(d.headsign)}</h2><div class="meta row">${status}</div></div></div>
+    ${d.canceled ? `<div class="alert"><div class="alert-ico">${WARN_ICON}</div><div class="alert-body">
+      <div class="alert-title">${tr("Trip cancelled", "Trajet annulé")}</div><div class="alert-text">${tr("The STM has cancelled this trip. Take the next one.", "La STM a annulé ce trajet. Prenez le suivant.")}</div></div></div>` : ""}
+    <div class="ride-card ${nextIsMine ? "now" : ""} ${arrived ? "done" : ""}">${card}
+      <div class="rc-bar"><i style="width:${Math.round(prog * 100)}%"></i></div></div>
+    <div class="ride-actions">${endBtn}
+      ${"wakeLock" in navigator ? `<button class="ride-wake press ${R.wake ? "on" : ""}" id="ride-wake" aria-pressed="${!!R.wake}">${tr("Keep screen on", "Garder l'écran allumé")}</button>` : ""}</div>
+    <div class="section-title">${tr("Connections at", "Correspondances à")} ${esc(A.name)}</div>
+    <div class="up-list">${connHTML}</div>
+    <div class="section-title">${tr("Your stops", "Vos arrêts")}</div>
+    <div class="line" style="--c:${color}">${S.slice(bi, ai + 1).map((s, j) => {
+      const i = bi + j, gone = i < cur || arrived;
+      const tag = i === bi ? tr("board", "montée") : i === ai ? tr("get off", "descente") : "";
+      return `<div class="ls ${gone ? "passed" : ""} ${i === ai ? "mine" : ""}">
+        ${live && !arrived && i === cur && i > bi ? `<div class="bus-here" style="top:0">🚌</div>` : ""}
+        <div class="rail"></div><div class="name">${esc(s.name)}${tag ? ` <span class="you">${tag}</span>` : ""}</div>
+        <div class="t" style="color:${isRT(s) && !gone ? "var(--ok)" : "inherit"}">${clock(gone ? s.sched : s.eta)}<small>${gone ? tr("passed", "passé") : isRT(s) ? tr("predicted", "prédit") : tr("sched.", "prévu")}</small></div></div>`;
+    }).join("")}</div>
+    <p class="hint">${tr("This trip stays open when your screen turns off or you close the app. It ends by itself 15 minutes after you arrive.",
+      "Ce trajet reste ouvert quand l'écran s'éteint ou que vous fermez l'appli. Il se termine seul 15 minutes après votre arrivée.")}</p>`;
+  $("#ride-end").onclick = endRide;
+  const wb = $("#ride-wake");
+  if (wb) wb.onclick = () => {
+    const r = Ride.get(); if (!r) return;
+    r.wake = !r.wake; Ride.set(r);
+    if (r.wake) Wake.on(); else Wake.off();
+    wb.classList.toggle("on", r.wake); wb.setAttribute("aria-pressed", r.wake);
+  };
+  panel.querySelectorAll(".dep[data-r]").forEach((el) => (el.onclick = () =>
+    go({ type: "route", id: el.dataset.r, dir: +el.dataset.d, stop: el.dataset.s })));
+}
+// on every other screen, a bar that brings you back to your ride
+function rideBar(v) {
+  const R = Ride.get();
+  if (!R || v.type === "ride" || panel.querySelector(".ride-bar")) return;
+  panel.insertAdjacentHTML("afterbegin", `<button class="ride-bar press">${badge(R.route, true)}
+    <span>${tr("Trip in progress", "Trajet en cours")} · ${tr("get off at", "descente à")} <b>${esc(R.alightName)}</b></span>
+    <svg class="chev" viewBox="0 0 24 24" width="16" height="16"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></button>`);
+  panel.querySelector(".ride-bar").onclick = () => go({ type: "ride" });
 }
 
 /* ---------------------------------------------------------------- trip planner: address -> fastest route
@@ -2219,6 +2449,10 @@ function tour(force = false) {
     return;
   }
   state.view = { type: "home" };
+  if (Ride.get()) {   // a ride in progress (the app was closed or reloaded): straight back to it, Back goes home
+    state.stack = [state.view]; state.view = { type: "ride" };
+    history.pushState({ pa: 1 }, "");
+  }
   drawNetwork().catch(console.warn);
   initLocation();
   render({ first: true });
@@ -2229,8 +2463,16 @@ function tour(force = false) {
   // the live feed updates every 20 s; nothing runs while the app is in the background
   const visible = () => document.visibilityState === "visible";
   // the status label follows the same update, so it never shows an old "Connecting…" or "Feed error"
-  addEventListener("pa-tick", () => { loadVehicles(); loadStatus(); tickRing(); });
+  addEventListener("pa-tick", () => { loadVehicles(); loadStatus(); tickRing(); refreshView(); });
   setInterval(applyTheme, 60000);   // sunrise / sunset
-  document.addEventListener("visibilitychange", () => { if (visible()) applyTheme(); });
-  setInterval(() => { if (document.visibilityState === "visible") render(); }, 20000);
+  document.addEventListener("visibilitychange", () => { if (visible()) { applyTheme(); refreshView(); } });
+  // the screen you have open is redrawn after each live update (above), at once when the phone wakes up or the app
+  // comes back to the front, and at least every 20 s; a watchdog restarts the timer if the phone dropped it
+  // (home-screen apps on iPhone can lose timers after the screen was off)
+  addEventListener("pageshow", (e) => { if (e.persisted) refreshView(); });
+  addEventListener("focus", () => refreshView());
+  addEventListener("online", () => refreshView());
+  setInterval(() => { if (visible() && Date.now() - viewAt > 30000) refreshView(); }, 5000);
+  refreshView.armed = true;
+  viewTimer = setTimeout(refreshView, 20000);
 })();

@@ -239,10 +239,13 @@ const Engine = (() => {
   const RELAY_URL = "https://prochain-arret.prochainarret.workers.dev";   // the Cloudflare Worker in relay/
   const relayURL = () => (localStorage.getItem("paRelay") || window.PA_RELAY || RELAY_URL).replace(/\/$/, "");
   const liveSource = () => (apiKey() ? "key" : relayURL() ? "relay" : null);
-  function liveFetch(path, stmUrl) {
-    const key = apiKey();
-    if (key) return fetch(stmUrl, { headers: { apiKey: key }, cache: "no-store" });
-    return fetch(relayURL() + path, { cache: "no-store" });
+  // every live request gives up after a while: a request cut off by the phone sleeping or switching from Wi-Fi to
+  // mobile data can otherwise hang for good, and nothing would update again until the app was reopened
+  function liveFetch(path, stmUrl, ms = 30000) {
+    const key = apiKey(), ac = new AbortController();
+    setTimeout(() => ac.abort(), ms);   // (covers reading the body too; aborting a finished request does nothing)
+    if (key) return fetch(stmUrl, { headers: { apiKey: key }, cache: "no-store", signal: ac.signal });
+    return fetch(relayURL() + path, { cache: "no-store", signal: ac.signal });
   }
   function setKey(k) { localStorage.setItem("stmKey", k.trim()); RT.error = null; DIS.i3 = true; poll(); pollDisruptions(true); }
 
@@ -257,7 +260,7 @@ const Engine = (() => {
     if (!liveSource() || DIS.busy || (!force && now() - DIS.updated < DIS_MS / 1000)) return;
     DIS.busy = true;
     try {
-      const r = await liveFetch("/trips", TU_FEED);
+      const r = await liveFetch("/trips", TU_FEED, 60000);
       if (r.ok) {
         const { skips, canceled } = decodeTripUpdates(new Uint8Array(await r.arrayBuffer()));
         DIS.skips = skips; DIS.canceled = canceled; DIS.updated = now();
@@ -410,7 +413,8 @@ const Engine = (() => {
     if (liveSource() !== "relay" || Date.now() - recentAt < 120000) return;
     recentAt = Date.now();
     try {
-      const r = await fetch(relayURL() + "/recent", { cache: "no-store" });
+      const ac = new AbortController(); setTimeout(() => ac.abort(), 15000);
+      const r = await fetch(relayURL() + "/recent", { cache: "no-store", signal: ac.signal });
       if (r.ok) recent = new Map(Object.entries((await r.json()).v || {}));
     } catch (e) { /* no history: the model manages without */ }
   }
@@ -435,6 +439,8 @@ const Engine = (() => {
       });
     };
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") tick(); });
+    addEventListener("online", () => tick());   // back in signal: don't wait out the retry
+    addEventListener("pageshow", (e) => { if (e.persisted) tick(); });   // restored from the back/forward cache
     tick();
   }
   async function poll() {
